@@ -102,6 +102,6 @@
 - A-02: public GitHub repo under PPrasai?
 - Kit plan after the trial ends on 2026-12-13.
 
-## 5. Not yet committed
+## 5. Commits
 
-Everything since commit `5c133f0`: `PROJECT-INPUT.md`, PO, FM, SPK, DIS, ledger, the two webhook fixtures and this handoff. Commit them with the attribution lines before the next step.
+All work up to ledger seq 18 is committed (see `git log`). Before every commit, scan staged files for .env values.
