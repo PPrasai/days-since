@@ -13,6 +13,220 @@
       "authority": "harness/workflow_routing.json#input_classification",
       "actor": "Parikshit Prasai",
       "evidence_links": []
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-11-29T14:13:17+00:00",
+      "artifact_id": "PO-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "workflow_routing.json#detailed_project_overview.D2; guards verified: front-matter lint PASS, sections 1-10 present, every claim tagged, 0 blocking questions (A-01..A-05 non-blocking with owners)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-11-29T14:13:17+00:00",
+      "artifact_id": "PO-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-PO-01 cites PO \u00a74 CAP-006 and \u00a79 A-03: an incident that recovers before the owner classifies it has no defined counter behaviour",
+      "actor": "quality-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-11-29T14:13:26+00:00",
+      "artifact_id": "PO-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-PO-01 addressed in \u00a79 A-03 citing the Issue; patch bumped to 0.1.1",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-11-29T14:13:27+00:00",
+      "artifact_id": "PO-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "governance_rules.json#reviewers + project_profiles lightweight (architecture + quality approve; see \u00a710)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-11-29T14:13:27+00:00",
+      "artifact_id": "PO-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen.high via autonomous_planning (product_overview in scope); owner sign-off at plan presentation",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/PO-days-since-001.md#10-review-log"
+      ]
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-11-29T14:14:28+00:00",
+      "artifact_id": "FM-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "workflow_routing.json#detailed_project_overview.D4; guards: lint PASS, sections 1-8 present, every score cell tagged, >=2 candidates per axis (lightweight min)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-11-29T14:14:28+00:00",
+      "artifact_id": "FM-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-FM-01 cites FM \u00a74 and \u00a76: the owner's VPS already terminates TLS on 80/443 with a host Caddy (petcare/deploy/README.md), so kamal-proxy would conflict",
+      "actor": "architecture-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-11-29T14:14:44+00:00",
+      "artifact_id": "FM-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-FM-01 addressed in \u00a74 and \u00a76, both citing the Issue",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-11-29T14:14:44+00:00",
+      "artifact_id": "FM-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "architecture + quality approve (FM \u00a78), lightweight required reviewers",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-11-29T14:14:45+00:00",
+      "artifact_id": "FM-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen.high via autonomous_planning (feasibility_matrix in scope)",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/FM-days-since-001.md#8-review-log"
+      ]
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-11-29T14:15:12+00:00",
+      "artifact_id": "SPK-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "guards: lint PASS, sections present, evidence tagged",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 13,
+      "timestamp": "2026-11-29T14:15:13+00:00",
+      "artifact_id": "SPK-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "architecture (+quality for spike) approve; see review log",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 14,
+      "timestamp": "2026-11-29T14:15:13+00:00",
+      "artifact_id": "SPK-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen via autonomous_planning",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/spikes/SPK-days-since-001.md"
+      ]
+    },
+    {
+      "seq": 15,
+      "timestamp": "2026-11-29T14:15:14+00:00",
+      "artifact_id": "DIS-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "guards: lint PASS, sections present, evidence tagged",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 16,
+      "timestamp": "2026-11-29T14:15:14+00:00",
+      "artifact_id": "DIS-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "architecture (+quality for spike) approve; see review log",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 17,
+      "timestamp": "2026-11-29T14:15:14+00:00",
+      "artifact_id": "DIS-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen via autonomous_planning",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/discoveries/DIS-days-since-001.md"
+      ]
+    },
+    {
+      "seq": 18,
+      "timestamp": "2026-11-29T14:15:29+00:00",
+      "artifact_id": "SPK-days-since-001",
+      "artifact_version": "0.1.0",
+      "from_state": "frozen",
+      "to_state": "frozen",
+      "trigger": "spike_code_deleted",
+      "authority": "AIP-aeom-core-005; scratchpad spike-webhook/ deleted 2026-11-29, temp webhook 6032 deleted (204), tunnel stopped",
+      "actor": "harness",
+      "evidence_links": [
+        ".aeom/spikes/SPK-days-since-001.md"
+      ]
     }
   ]
 }

@@ -1,0 +1,13 @@
+{
+  "_capture": {
+    "source": "real delivery from Kit-Webhooks/2.0 via spike SPK-days-since-001 (2026-11-29)",
+    "note": "email masked after capture, so the original v1 no longer matches raw_body; tests re-sign raw_body with a test secret using the verified scheme v1=hex(HMAC-SHA256(secret, t + '.' + raw_body))",
+    "headers": {
+      "user-agent": "Kit-Webhooks/2.0",
+      "content-type": "application/json",
+      "x-kit-delivery": "19473722",
+      "x-kit-signature": "t=1795961459,v1=<original redacted>"
+    }
+  },
+  "raw_body": "{\"delivery_id\":19473722,\"events\":[{\"id\":\"80d693f3-e779-4867-9792-ebeed2dad527\",\"data\":{\"subscriber\":{\"id\":4412206103,\"state\":\"active\",\"fields\":{},\"created_at\":\"2026-11-29T14:10:58Z\",\"first_name\":\"Canary2\",\"email_address\":\"canary@example.com\"}},\"type\":\"subscriber.created\",\"created\":\"2026-11-29T14:10:59Z\"}]}"
+}
