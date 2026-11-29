@@ -1,0 +1,30 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/tags",
+    "method": "GET",
+    "captured_at": "2026-11-29T13:58:43+00:00",
+    "http_status": 200,
+    "source": "check_fixtures capture",
+    "request_body": null,
+    "headers": {
+      "date": "Sun, 29 Nov 2026 13:58:46 GMT",
+      "content-type": "application/json; charset=utf-8"
+    }
+  },
+  "body": {
+    "tags": [
+      {
+        "id": 26586596,
+        "name": "days-since-canary",
+        "created_at": "2026-11-29T13:58:42Z"
+      }
+    ],
+    "pagination": {
+      "has_previous_page": false,
+      "has_next_page": false,
+      "start_cursor": "WzI2NTg2NTk2XQ==",
+      "end_cursor": "WzI2NTg2NTk2XQ==",
+      "per_page": 500
+    }
+  }
+}

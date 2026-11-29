@@ -1,0 +1,120 @@
+{
+  "services": [
+    {
+      "service": "kit-api-v4",
+      "base_url": "https://api.kit.com",
+      "auth": "X-Kit-Api-Key from env KIT_API_KEY (fixture capture + canary account), or OAuth Bearer token per connected account; never committed",
+      "docs": "https://developers.kit.com/",
+      "limits": "120 req/min per API key, 600 req/min per OAuth token [E2 developers.kit.com]; no rate-limit headers seen on 2xx [E1 capture 2026-11-29]",
+      "endpoints": [
+        {
+          "id": "kit.account.get",
+          "method": "GET",
+          "path": "/v4/account",
+          "fixture": "fixtures/external/kit/account_get.json",
+          "error_fixtures": [
+            "fixtures/external/kit/account_get.401.json"
+          ],
+          "schema": "src/app/lib/kit/response_shapes.rb#ACCOUNT_GET"
+        },
+        {
+          "id": "kit.subscribers.list",
+          "method": "GET",
+          "path": "/v4/subscribers",
+          "fixture": "fixtures/external/kit/subscribers_list.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#SUBSCRIBERS_LIST"
+        },
+        {
+          "id": "kit.subscribers.create",
+          "method": "POST",
+          "path": "/v4/subscribers",
+          "fixture": "fixtures/external/kit/subscribers_create.json",
+          "error_fixtures": [
+            "fixtures/external/kit/subscribers_create.422.json"
+          ],
+          "schema": "src/app/lib/kit/response_shapes.rb#SUBSCRIBERS_CREATE"
+        },
+        {
+          "id": "kit.tags.list",
+          "method": "GET",
+          "path": "/v4/tags",
+          "fixture": "fixtures/external/kit/tags_list.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#TAGS_LIST"
+        },
+        {
+          "id": "kit.tags.create",
+          "method": "POST",
+          "path": "/v4/tags",
+          "fixture": "fixtures/external/kit/tags_create.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#TAGS_CREATE"
+        },
+        {
+          "id": "kit.tags.tag_subscriber",
+          "method": "POST",
+          "path": "/v4/tags/{tag_id}/subscribers/{id}",
+          "fixture": "fixtures/external/kit/tags_tag_subscriber.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#TAGS_TAG_SUBSCRIBER"
+        },
+        {
+          "id": "kit.webhook_endpoints.list",
+          "method": "GET",
+          "path": "/v4/webhook_endpoints",
+          "fixture": "fixtures/external/kit/webhook_endpoints_list.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#WEBHOOK_ENDPOINTS_LIST"
+        },
+        {
+          "id": "kit.webhook_endpoints.create",
+          "method": "POST",
+          "path": "/v4/webhook_endpoints",
+          "fixture": "fixtures/external/kit/webhook_endpoints_create.json",
+          "error_fixtures": [
+            "fixtures/external/kit/webhook_endpoints_create.422.json"
+          ],
+          "schema": "src/app/lib/kit/response_shapes.rb#WEBHOOK_ENDPOINTS_CREATE"
+        }
+      ]
+    },
+    {
+      "service": "kit-oauth",
+      "base_url": "https://api.kit.com",
+      "auth": "client_id + client_secret from env (KIT_CLIENT_ID, KIT_CLIENT_SECRET); never committed",
+      "docs": "https://developers.kit.com/",
+      "limits": "unknown [A]; docs say refresh tokens are single-use [E2], but reusing one returned 200 on 2026-11-29 [E1 fixtures/external/kit/oauth_token.refresh_reused.json]; expires_in 172799-172800 s [E1]",
+      "endpoints": [
+        {
+          "id": "kit.oauth.token",
+          "method": "POST",
+          "path": "/v4/oauth/token",
+          "fixture": "fixtures/external/kit/oauth_token.json",
+          "error_fixtures": [
+            "fixtures/external/kit/oauth_token.invalid_grant.json"
+          ],
+          "schema": "src/app/lib/kit/response_shapes.rb#OAUTH_TOKEN"
+        },
+        {
+          "id": "kit.oauth.refresh",
+          "method": "POST",
+          "path": "/v4/oauth/token",
+          "fixture": "fixtures/external/kit/oauth_token.refresh.json",
+          "error_fixtures": [
+            "fixtures/external/kit/oauth_token.invalid_grant.json"
+          ],
+          "schema": "src/app/lib/kit/response_shapes.rb#OAUTH_REFRESH"
+        },
+        {
+          "id": "kit.oauth.refresh_reuse",
+          "method": "POST",
+          "path": "/v4/oauth/token",
+          "fixture": "fixtures/external/kit/oauth_token.refresh_reused.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#OAUTH_TOKEN"
+        }
+      ]
+    }
+  ]
+}

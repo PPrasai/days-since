@@ -1,0 +1,21 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/oauth/token",
+    "method": "POST",
+    "captured_at": "2026-11-29T13:59:51+00:00",
+    "http_status": 400,
+    "source": "script/fixtures/capture_oauth.py (tokens and secret redacted)",
+    "request_body": {
+      "client_id": "jODUfeWws2ChJSWmlb0ZLCxrR2NF4uCn3PY06PlOsD4",
+      "client_secret": "<redacted>",
+      "grant_type": "authorization_code",
+      "code": "bogus-code-for-fixture",
+      "redirect_uri": "https://localhost:3000/auth/kit/callback"
+    },
+    "headers": {}
+  },
+  "body": {
+    "error": "invalid_grant",
+    "error_description": "The provided authorization grant is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client."
+  }
+}

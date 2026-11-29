@@ -1,0 +1,27 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/subscribers",
+    "method": "POST",
+    "captured_at": "2026-11-29T13:58:40+00:00",
+    "http_status": 201,
+    "source": "check_fixtures capture",
+    "request_body": {
+      "email_address": "canary@example.com",
+      "first_name": "Canary"
+    },
+    "headers": {
+      "date": "Sun, 29 Nov 2026 13:58:44 GMT",
+      "content-type": "application/json; charset=utf-8"
+    }
+  },
+  "body": {
+    "subscriber": {
+      "id": 4412185600,
+      "first_name": "Canary",
+      "email_address": "canary@example.com",
+      "state": "active",
+      "created_at": "2026-11-29T13:58:44Z",
+      "fields": {}
+    }
+  }
+}

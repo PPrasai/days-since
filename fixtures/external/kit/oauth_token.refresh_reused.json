@@ -1,0 +1,24 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/oauth/token",
+    "method": "POST",
+    "captured_at": "2026-11-29T14:06:46+00:00",
+    "http_status": 200,
+    "source": "inline refresh capture (tokens and secret redacted); second use of the SAME refresh token",
+    "request_body": {
+      "client_id": "jODUfeWws2ChJSWmlb0ZLCxrR2NF4uCn3PY06PlOsD4",
+      "client_secret": "<redacted>",
+      "grant_type": "refresh_token",
+      "refresh_token": "<redacted>"
+    },
+    "headers": {}
+  },
+  "body": {
+    "access_token": "<redacted len=43>",
+    "token_type": "Bearer",
+    "expires_in": 172799,
+    "refresh_token": "<redacted len=43>",
+    "scope": "public",
+    "created_at": 1795961209
+  }
+}

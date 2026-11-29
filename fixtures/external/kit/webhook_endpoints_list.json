@@ -1,0 +1,24 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/webhook_endpoints",
+    "method": "GET",
+    "captured_at": "2026-11-29T13:58:46+00:00",
+    "http_status": 200,
+    "source": "check_fixtures capture",
+    "request_body": null,
+    "headers": {
+      "date": "Sun, 29 Nov 2026 13:58:49 GMT",
+      "content-type": "application/json; charset=utf-8"
+    }
+  },
+  "body": {
+    "webhook_endpoints": [],
+    "pagination": {
+      "has_previous_page": false,
+      "has_next_page": false,
+      "start_cursor": null,
+      "end_cursor": null,
+      "per_page": 500
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/account",
+    "method": "GET",
+    "captured_at": "2026-11-29T13:58:36+00:00",
+    "http_status": 200,
+    "source": "check_fixtures capture",
+    "request_body": null,
+    "headers": {
+      "date": "Sun, 29 Nov 2026 13:58:39 GMT",
+      "content-type": "application/json; charset=utf-8"
+    }
+  },
+  "body": {
+    "user": {
+      "id": 3118892,
+      "email": "owner@example.com"
+    },
+    "account": {
+      "id": 3026017,
+      "name": "Parikshit Prasai",
+      "plan_type": "creator",
+      "primary_email_address": "owner@example.com",
+      "created_at": "2026-11-29T13:17:26Z",
+      "plan": {
+        "plan_type": "creator",
+        "interval": "month",
+        "subscriber_limit": 1000,
+        "on_trial": true,
+        "trial_lapse_date": "2026-12-13T13:17:26Z",
+        "renews_at": null,
+        "cancels_at": null
+      },
+      "sending_addresses": [
+        {
+          "email_address": "owner@example.com",
+          "from_name": "owner@example.com",
+          "status": "confirmed",
+          "is_default": true,
+          "is_verified": true,
+          "is_dmarc_configured": false
+        }
+      ],
+      "timezone": {
+        "name": "America/New_York",
+        "friendly_name": "Eastern Time (US & Canada)",
+        "utc_offset": "-05:00"
+      }
+    }
+  }
+}

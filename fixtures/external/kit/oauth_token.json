@@ -1,0 +1,25 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/oauth/token",
+    "method": "POST",
+    "captured_at": "2026-11-29T14:06:31+00:00",
+    "http_status": 200,
+    "source": "script/fixtures/capture_oauth.py (tokens and secret redacted)",
+    "request_body": {
+      "client_id": "jODUfeWws2ChJSWmlb0ZLCxrR2NF4uCn3PY06PlOsD4",
+      "client_secret": "<redacted>",
+      "grant_type": "authorization_code",
+      "code": "<redacted>",
+      "redirect_uri": "https://localhost:3000/auth/kit/callback"
+    },
+    "headers": {}
+  },
+  "body": {
+    "access_token": "<redacted len=43>",
+    "token_type": "Bearer",
+    "expires_in": 172799,
+    "refresh_token": "<redacted len=43>",
+    "scope": "public",
+    "created_at": 1795961194
+  }
+}

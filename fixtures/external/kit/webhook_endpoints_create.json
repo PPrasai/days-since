@@ -1,0 +1,33 @@
+{
+  "_capture": {
+    "url": "https://api.kit.com/v4/webhook_endpoints",
+    "method": "POST",
+    "captured_at": "2026-11-29T13:59:07Z",
+    "http_status": 201,
+    "http_status_note": "2xx not recorded by curl; creation confirmed by GET /v4/webhook_endpoints (id 6030)", "source": "curl capture (secret field redacted before commit; value moved to .env)",
+    "request_body": {
+      "url": "https://rails.pprasai.io/webhooks/kit",
+      "events": [
+        "subscriber.created"
+      ]
+    },
+    "headers": {}
+  },
+  "body": {
+    "webhook_endpoint": {
+      "id": 6030,
+      "name": "Webhook 1",
+      "url": "https://rails.pprasai.io/webhooks/kit",
+      "events": [
+        "subscriber.created"
+      ],
+      "status": "active",
+      "source": "creator",
+      "description": null,
+      "created_by_app": null,
+      "created_at": "2026-11-29T13:59:07Z",
+      "previous_secret_expires_at": null,
+      "secret": "<redacted: stored in .env as KIT_WEBHOOK_SECRET>"
+    }
+  }
+}
