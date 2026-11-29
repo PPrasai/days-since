@@ -493,7 +493,7 @@ end
 A 401 is logged like any other response, with `status=401`.
 
 ### src/spec/rails_helper.rb
-<!-- sha: 3e87049174a1 -->
+<!-- sha: 54df201365d9 -->
 
 The setup file every Rails spec loads. The RSpec generator made it, and we changed two lines. See [RSpec](../02-rails.md#rspec).
 
