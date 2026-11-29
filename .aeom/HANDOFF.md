@@ -2,9 +2,23 @@
 
 **Reader:** the next planning agent (Opus). Read this file, then `../aeom/CLAUDE.md`, then the frozen artifacts listed in §2. The ledger (`.aeom/ledger.json`) is the source of truth for state.
 
-## 0. RESUME HERE — 2026-11-29 (ledger seq 48). Planning 100 %: IMPLEMENTATION-READY.
+## 0. RESUME HERE: 2026-11-29, BUILD SESSION #1 ACTIVE. Slice 0 built, gate green (about 25 % of the plan).
 
-`build_session.py readiness` PASSES. The plan for the owner is in `.aeom/PLAN.md`. **Wait for the owner to run `/start-implementation`.** Do not start building.
+**State:** Slice 0 (walking skeleton) is implemented in the working tree and NOT committed. `build_gate.py --stage full` is green, book 86/86, contracts check passes. Reviews done on Opus (spec and quality); all their issues fixed. Evaluator found F-1 (live_checks default URL) and F-2 (html lang); both fixed, a narrow re-check is pending: see `.aeom/evidence/eval-SLICE-0-*.md`. AC-006 gets NO mark until the owner deploys and the live check passes against https://rails.pprasai.io.
+
+**Owner steps open:** (1) say yes to commit and push Slice 0; (2) VPS: follow `deploy/README.md` steps 1 to 4 (CI key, bootstrap-vps.sh, `/opt/pprasai/projects/days-since/.env`, Caddy block into `D:\pprasai.io\deploy\Caddyfile`); DNS is already covered by the wildcard record (179.197.255.107, confirmed); (3) GitHub secrets/variables (README step 5), then Actions, deploy, Run workflow.
+
+**Unverified until first real deploy:** `deploy.sh` and its rollback, `bootstrap-vps.sh`, the Caddy block, both workflows.
+
+**Notes:** `rd` publishes port 3000 only with `RD_PUBLISH=1` (it clashed with ds-dev). `script/init.sh` removes a stale `src/tmp/pids/server.pid`. Sprint contract: `.aeom/sprints/SLICE-0.md`.
+
+**OVERNIGHT (owner asleep, set 2026-11-29):** a one-shot job is scheduled for about 02:03 local on 2026-11-30 to continue with Slice 1 on Sonnet 5.5, uncommitted, no push, no VPS, no GitHub changes. It updates this section after every step. Decisions that need the owner go under "Decisions for the owner" below. The job lives in the Claude session that scheduled it; if that session is closed, start a fresh one with `/start-implementation days-since using days-since/.aeom/HANDOFF.md §0 and PLAN.md`.
+
+**Decisions for the owner (answer in the morning):**
+1. Commit and push Slice 0 to PPrasai/days-since? (needed before the deploy workflow can run)
+2. VPS and GitHub setup per `deploy/README.md` steps 1 to 5.
+
+**Next:** after the commit, Slice 1 (webhook ingress, CAP-003), then 2 to 5 per SPEC §2. Deadline: live by 2026-12-01.
 
 **Frozen this session:**
 - AS-001, CON-001/002/003, SPEC-001 and ACC-001 (32 items), all v0.1.2.

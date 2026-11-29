@@ -1,10 +1,45 @@
-/*
- * This is a manifest file that'll be compiled into application.css.
- *
- * With Propshaft, assets are served efficiently without preprocessing steps. You can still include
- * application-wide styles in this file, but keep in mind that CSS precedence will follow the standard
- * cascading order, meaning styles declared later in the document or manifest will override earlier ones,
- * depending on specificity.
- *
- * Consider organizing styles into separate files for maintainability.
- */
+/* One small stylesheet for the whole site. Propshaft serves it as it is: no build step. */
+:root {
+  color-scheme: light dark;
+  --ink: #1b1b1f;
+  --paper: #fbfaf7;
+  --muted: #5d5d66;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f1f0ec;
+    --paper: #17171a;
+    --muted: #a6a6b0;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.125rem/1.6 system-ui, sans-serif;
+}
+
+.board {
+  box-sizing: border-box;
+  max-width: 40rem;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 3rem 1rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.board h1 {
+  margin: 0 0 1rem;
+  font-size: 2.5rem;
+  line-height: 1.1;
+}
+
+.board footer {
+  margin-top: auto;
+  padding-top: 2rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}

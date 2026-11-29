@@ -19,3 +19,6 @@ src/node_modules/
 .playwright-mcp/
 *.swp
 .DS_Store
+
+# Built into the image by the deploy workflow
+src/deploy/

@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 # check=error=true
 
-# This Dockerfile is designed for production, not development. Use with Kamal or build'n'run by hand:
-# docker build -t src .
-# docker run -d -p 80:80 -e RAILS_MASTER_KEY=<value from config/master.key> --name src src
+# This Dockerfile is for production, not development (development runs through ./rd and script/init.sh).
+# Build and run it by hand:
+#   docker build -t days-since ./src
+#   docker run --rm -p 8080:80 -e SECRET_KEY_BASE=dummy -e SOLID_QUEUE_IN_PUMA=1 days-since
+# Thruster listens on port 80 and forwards to Puma. deploy/compose.yaml publishes it on 127.0.0.1:8003.
 
 # For a containerized dev environment, see Dev Containers: https://guides.rubyonrails.org/getting_started_with_devcontainer.html
 
@@ -24,7 +26,7 @@ RUN apt-get update -qq && \
 ENV RAILS_ENV="production" \
     BUNDLE_DEPLOYMENT="1" \
     BUNDLE_PATH="/usr/local/bundle" \
-    BUNDLE_WITHOUT="development" \
+    BUNDLE_WITHOUT="development:test" \
     LD_PRELOAD="/usr/local/lib/libjemalloc.so"
 
 # Throw-away build stage to reduce size of final image
@@ -39,8 +41,16 @@ RUN apt-get update -qq && \
 COPY vendor/* ./vendor/
 COPY Gemfile Gemfile.lock ./
 
-RUN bundle install && \
-    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git && \
+# Optional build secret "extra_ca": one extra root certificate, for a network that inspects TLS (the owner's PC).
+# CI and the VPS pass nothing, so this step is the plain `bundle install` there. Local build:
+#   docker build --secret id=extra_ca,src=$HOME/.certs/norton-root.pem -t days-since ./src
+RUN --mount=type=secret,id=extra_ca,required=false \
+    if [ -f /run/secrets/extra_ca ]; then \
+      cat /etc/ssl/certs/ca-certificates.crt /run/secrets/extra_ca > /tmp/ca-with-extra.pem; \
+      export SSL_CERT_FILE=/tmp/ca-with-extra.pem; \
+    fi && \
+    bundle install && \
+    rm -rf ~/.bundle/ "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git /tmp/ca-with-extra.pem && \
     # -j 1 disable parallel compilation to avoid a QEMU bug: https://github.com/rails/bootsnap/issues/495
     bundle exec bootsnap precompile -j 1 --gemfile
 

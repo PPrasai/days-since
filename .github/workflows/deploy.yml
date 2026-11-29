@@ -1,0 +1,92 @@
+name: deploy
+
+# Every push to main whose ci run passes is built and deployed to https://rails.pprasai.io.
+# Run it by hand from the Actions tab to redeploy the current main.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+  # Pull requests that touch the image only build it (no push, no deploy), so a broken Dockerfile shows up before merge.
+  pull_request:
+    branches: [main]
+    paths: [src/Dockerfile, src/.dockerignore, src/Gemfile.lock, deploy/**, .github/workflows/deploy.yml]
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer one waits for the running one instead of interrupting it.
+concurrency:
+  group: deploy-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  cancel-in-progress: false
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  image:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Only this job writes packages, and a pull request only builds (it does not push).
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      # deploy.sh takes compose.yaml from the image (the SSH wrapper only accepts "deploy <sha>"),
+      # so copy it into the build context. src/deploy/ is git-ignored.
+      - name: Put compose.yaml in the build context
+        run: mkdir -p src/deploy && cp deploy/compose.yaml src/deploy/compose.yaml
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/pprasai/days-since:${{ env.SHA }}
+          labels: org.opencontainers.image.source=https://github.com/PPrasai/days-since
+          cache-from: type=gha,scope=days-since
+          cache-to: type=gha,scope=days-since,mode=max
+
+  deploy:
+    needs: image
+    # Switched on by the repository variable DEPLOY_ENABLED=true once the VPS is set up (deploy/README.md).
+    if: github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: https://rails.pprasai.io
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          # This job's own token: read access to this repo's packages, expires when the job ends.
+          PULL_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          # The token goes on stdin, so the VPS pulls the image without storing any registry credential.
+          printf '%s\n' "$PULL_TOKEN" | ssh -i ~/.ssh/deploy_key -p "$PORT" -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes "days-since-ci@$HOST" "deploy $SHA"
+      - name: Smoke test through the public URL
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://rails.pprasai.io/up
+          curl -fsS https://rails.pprasai.io/ | grep -q "not made by Kit"

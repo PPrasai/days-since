@@ -1,0 +1,35 @@
+# Production stack for rails.pprasai.io, run from /opt/pprasai/projects/days-since on the VPS by deploy.sh.
+# The deploy script copies this file out of the image (the deploy workflow puts it at /rails/deploy/compose.yaml),
+# so the repository stays the source of truth. Secrets live in .env next to it (see deploy/README.md).
+name: days-since
+
+services:
+  app:
+    image: ghcr.io/pprasai/days-since:${DAYS_SINCE_TAG:?DAYS_SINCE_TAG is set by deploy.sh}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RAILS_ENV: production
+      # Solid Queue runs inside Puma, so one container does the web and the jobs (AS section 3).
+      SOLID_QUEUE_IN_PUMA: '1'
+      PUBLIC_BASE_URL: https://rails.pprasai.io
+      RAILS_LOG_LEVEL: info
+    ports:
+      # Thruster listens on 80 inside the container. The host Caddy forwards here.
+      - '127.0.0.1:8003:80'
+    volumes:
+      # The SQLite files: primary, cache, queue and cable.
+      - storage:/rails/storage
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', '-o', '/dev/null', 'http://127.0.0.1:80/up']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  storage:
+    name: days-since-storage

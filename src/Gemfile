@@ -29,9 +29,6 @@ gem "solid_cable"
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false
 
-# Deploy this application anywhere as a Docker container [https://kamal-deploy.org]
-gem "kamal", require: false
-
 # Add HTTP asset caching/compression and X-Sendfile acceleration to Puma [https://github.com/basecamp/thruster/]
 gem "thruster", require: false
 
@@ -54,7 +51,10 @@ group :development do
   gem "web-console"
 end
 
+# HTTP client for every call to Kit (only app/lib/kit/ may use it)
 gem "faraday", "~> 2.12"
+# Checks Kit responses against the JSON Schemas in config/contracts/ at runtime
+gem "json_schemer", "~> 2.4"
 
 group :development, :test do
   gem "dotenv-rails"

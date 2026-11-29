@@ -1,0 +1,6 @@
+{
+  "project": "days-since",
+  "stage": "full",
+  "stop_blocks": 11,
+  "output_tail": "build_gate full \ufffd days-since: RED\n  PASS  fast/rspec  (exit 0, 41.9s)\n  FAIL  fast/book  (exit 1, 0.3s)\n  PASS  fast/contracts-sync  (exit 0, 0.5s)\n  PASS  full/rspec  (exit 0, 35.3s)\n  PASS  full/rubocop  (exit 0, 8.4s)\n  PASS  full/brakeman  (exit 0, 12.2s)\n  FAIL  full/book  (exit 1, 0.4s)\n  PASS  contract/contracts-validate  (exit 0, 0.7s)\n  PASS  contract/fixtures  (exit 0, 0.6s)\n  PASS  contract/kit-client-replay  (exit 0, 22.7s)\n  PASS  property/properties  (exit 0, 21.1s)\n\n--- fast/book output (tail) ---\nbook_check: 86 files, 0 explained, 86 missing, 0 stale\n\n--- full/book output (tail) ---\nbook_check: 86 files, 0 explained, 86 missing, 0 stale\n\nevidence: .aeom/evidence/gate-full-20261129T160453Z.json"
+}

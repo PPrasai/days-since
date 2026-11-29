@@ -1,0 +1,43 @@
+name: ci
+
+# Runs on every push to main and on every pull request. The same five steps are the "full" and "fast" checks in .aeom/build.json.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      CI: 'true'
+      # There is no /fixtures mount here: the whole repo is checked out, so the specs read the real captures from it.
+      FIXTURES_DIR: ${{ github.workspace }}/fixtures
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4.13'
+          bundler-cache: true
+          working-directory: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyyaml jsonschema
+      - name: rspec
+        working-directory: src
+        run: bundle exec rspec --tag ~live
+      - name: rubocop
+        working-directory: src
+        run: bin/rubocop
+      - name: brakeman
+        working-directory: src
+        run: bin/brakeman --no-pager
+      - name: book check
+        run: python script/book_check.py
+      - name: contracts check
+        run: python script/contracts.py check

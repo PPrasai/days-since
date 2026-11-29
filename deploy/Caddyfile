@@ -1,0 +1,17 @@
+# Add this block to the host Caddyfile (/etc/caddy/Caddyfile on the VPS, kept in the pprasai.io repo at
+# deploy/Caddyfile), next to the petcare block. It uses the "headers" and "logs" snippets defined at the top of that file.
+# DNS: an A record for rails.pprasai.io at Hostinger pointing at the VPS (or the existing wildcard record).
+#
+# After editing:
+#   sudo -u caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy
+
+rails.pprasai.io {
+	import headers
+	import logs days-since
+	encode zstd gzip
+	# Kit posts webhooks here, so keep the body limit small: deliveries are well under 1 MiB (CON-002).
+	request_body /webhooks/* {
+		max_size 1MB
+	}
+	reverse_proxy 127.0.0.1:8003
+}

@@ -1,0 +1,127 @@
+{
+  "project": "days-since",
+  "stage": "full",
+  "capability": null,
+  "started": "2026-11-29T15:34:13+00:00",
+  "checks": [
+    {
+      "group": "fast",
+      "name": "rspec",
+      "cmd": "bash rd bundle exec rspec --tag ~live",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 3.5,
+      "tail": "Run options: exclude {live: true}\n\nAll examples were filtered out\n\n\nFinished in 0.00048 seconds (files took 0.19777 seconds to load)\n0 examples, 0 failures"
+    },
+    {
+      "group": "fast",
+      "name": "book",
+      "cmd": "python script/book_check.py",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 1,
+      "pass": false,
+      "duration_s": 0.3,
+      "tail": "book_check: 84 files, 0 explained, 84 missing, 0 stale"
+    },
+    {
+      "group": "fast",
+      "name": "contracts-sync",
+      "cmd": "python script/contracts.py check",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 0.4,
+      "tail": "RESULT: PASS"
+    },
+    {
+      "group": "full",
+      "name": "rspec",
+      "cmd": "bash rd bundle exec rspec --tag ~live",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 3.2,
+      "tail": "Run options: exclude {live: true}\n\nAll examples were filtered out\n\n\nFinished in 0.00049 seconds (files took 0.16233 seconds to load)\n0 examples, 0 failures"
+    },
+    {
+      "group": "full",
+      "name": "rubocop",
+      "cmd": "bash rd bin/rubocop",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 5.5,
+      "tail": "Inspecting 25 files\n.........................\n\n25 files inspected, no offenses detected"
+    },
+    {
+      "group": "full",
+      "name": "brakeman",
+      "cmd": "bash rd bin/brakeman --no-pager -q",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 8.5,
+      "tail": "== Brakeman Report ==\n\nApplication Path: /app\nRails Version: 8.1.4.1\nBrakeman Version: 8.1.1\nScan Date: 2026-11-29 15:34:33 +0000\nDuration: 1.30247129 seconds\nChecks Run: BasicAuth, BasicAuthTimingAttack, CSRFTokenForgeryCVE, ContentTag, CookieSerialization, CreateWith, CrossSiteScripting, DefaultRoutes, Deserialize, DetailedExceptions, DigestDoS, DynamicFinders, EOLRails, EOLRuby, EscapeFunction, Evaluation, Execute, FileAccess, FileDisclosure, FilterSkipping, ForgerySetting, HeaderDoS, I18nXSS, JRubyXML, JSONEncoding, JSONEntityEscape, JSONParsing, LinkTo, LinkToHref, MailTo, MassAssignment, MimeTypeDoS, ModelAttrAccessible, ModelAttributes, ModelSerialize, NestedAttributes, NestedAttributesBypass, NumberToCurrency, PageCachingCVE, Pathname, PermitAttributes, QuoteTableName, Ransack, Redirect, RegexDoS, Render, RenderDoS, RenderInline, RenderRCE, ResponseSplitting, RouteDoS, Ruby2Shell, SQL, SQLCVEs, SSLVerify, SafeBufferManipulation, SanitizeConfigCve, SanitizeMethods, SelectTag, SelectVulnerability, Send, SendFile, SessionManipulation, SessionSettings, SimpleFormat, SingleQuotes, SkipBeforeFilter, SprocketsPathTraversal, StripTags, SymbolDoSCVE, TemplateInjection, TranslateBug, UnsafeReflection, UnsafeReflectionMethods, ValidationRegex, VerbConfusion, WeakRSAKey, WithoutProtection, XMLDoS, YAMLParsing\n\n== Overview ==\n\nControllers: 1\nModels: 1\nTemplates: 2\nErrors: 0\nSecurity Warnings: 0\n\n== Warning Types ==\n\n\nNo warnings found"
+    },
+    {
+      "group": "full",
+      "name": "book",
+      "cmd": "python script/book_check.py",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 1,
+      "pass": false,
+      "duration_s": 0.2,
+      "tail": "book_check: 84 files, 0 explained, 84 missing, 0 stale"
+    },
+    {
+      "group": "contract",
+      "name": "contracts-validate",
+      "cmd": "python script/contracts.py validate",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 0.5,
+      "tail": "PASS [CON-days-since-001] KIT_ERRORS valid fixtures/external/kit/account_get.401.json \nPASS [CON-days-since-001] KIT_ERRORS valid fixtures/external/kit/subscribers_create.422.json \nPASS [CON-days-since-001] KIT_ERRORS valid fixtures/external/kit/webhook_endpoints_create.422.json \nPASS [CON-days-since-001] SUBSCRIBERS_LIST valid fixtures/external/kit/subscribers_list.json \nPASS [CON-days-since-001] SUBSCRIBERS_LIST valid fixtures/external/kit/subscribers_list.total_count.json \nPASS [CON-days-since-001] SUBSCRIBERS_LIST_TOTAL valid fixtures/external/kit/subscribers_list.total_count.json \nPASS [CON-days-since-001] SUBSCRIBERS_CREATE valid fixtures/external/kit/subscribers_create.json \nPASS [CON-days-since-001] TAGS_LIST valid fixtures/external/kit/tags_list.json \nPASS [CON-days-since-001] TAGS_CREATE valid fixtures/external/kit/tags_create.json \nPASS [CON-days-since-001] TAGS_TAG_SUBSCRIBER valid fixtures/external/kit/tags_tag_subscriber.json \nPASS [CON-days-since-001] WEBHOOK_ENDPOINTS_LIST valid fixtures/external/kit/webhook_endpoints_list.json \nPASS [CON-days-since-001] WEBHOOK_ENDPOINTS_CREATE valid fixtures/external/kit/webhook_endpoints_create.json \nPASS [CON-days-since-001] OAUTH_TOKEN valid fixtures/external/kit/oauth_token.json \nPASS [CON-days-since-001] OAUTH_REFRESH valid fixtures/external/kit/oauth_token.refresh.json \nPASS [CON-days-since-001] OAUTH_TOKEN valid fixtures/external/kit/oauth_token.refresh_reused.json \nPASS [CON-days-since-001] OAUTH_ERROR valid fixtures/external/kit/oauth_token.invalid_grant.json \nPASS [CON-days-since-001] SUBSCRIBERS_LIST_TOTAL invalid seeded: total_count missing (Kit dropped include_total_count) \nPASS [CON-days-since-001] SUBSCRIBERS_LIST invalid fixtures/external/kit/subscribers_list.json \nPASS [CON-days-since-001] OAUTH_REFRESH invalid seeded: expires_in as string \nPASS [CON-days-since-001] OAUTH_TOKEN invalid seeded: refresh_token missing \nPASS [CON-days-since-001] ACCOUNT_GET invalid seeded: plan.on_trial renamed to trial \nPASS [CON-days-since-001] TAGS_TAG_SUBSCRIBER invalid seeded: subscriber id as string \nPASS [CON-days-since-001] WEBHOOK_ENDPOINTS_CREATE invalid seeded: secret missing \nPASS [CON-days-since-001] WEBHOOK_ENDPOINTS_LIST invalid seeded: events as string \nPASS [CON-days-since-001] KIT_ERRORS invalid seeded: empty errors \nPASS [CON-days-since-001] OAUTH_ERROR invalid seeded: Kit error body on token URL \nPASS [CON-days-since-001] SUBSCRIBERS_CREATE invalid seeded: subscriber null \nPASS [CON-days-since-001] TAGS_LIST invalid seeded: tag name null \nPASS [CON-days-since-001] TAGS_CREATE invalid seeded: tag id missing \nPASS [CON-days-since-002] WEBHOOK_DELIVERY valid fixtures/external/kit/webhooks/subscriber_created.json \nPASS [CON-days-since-002] WEBHOOK_DELIVERY valid fixtures/external/kit/webhooks/subscriber_tag_added.json \nPASS [CON-days-since-002] WEBHOOK_SIGNATURE_HEADER valid test vector header \nPASS [CON-days-since-002] WEBHOOK_RESPONSE valid 200 body \nPASS [CON-days-since-002] WEBHOOK_RESPONSE valid 401 stale body \nPASS [CON-days-since-002] WEBHOOK_SIGNATURE_HEADER invalid fixtures/external/kit/webhooks/subscriber_created.json \nPASS [CON-days-since-002] WEBHOOK_SIGNATURE_HEADER invalid seeded: v0 scheme \nPASS [CON-days-since-002] WEBHOOK_SIGNATURE_HEADER invalid seeded: uppercase hex \nPASS [CON-days-since-002] WEBHOOK_DELIVERY invalid seeded: empty events \nPASS [CON-days-since-002] WEBHOOK_DELIVERY invalid seeded: event id not a uuid \nPASS [CON-days-since-002] WEBHOOK_DELIVERY invalid seeded: subscriber id as string \nPASS [CON-days-since-002] WEBHOOK_DELIVERY invalid seeded: delivery_id missing \nPASS [CON-days-since-002] WEBHOOK_RESPONSE invalid seeded: leaking detail in error body \nPASS [CON-days-since-003] APP_MANIFEST valid the manifest the build ships \nPASS [CON-days-since-003] INCIDENT valid DIS-001 seed entry \nPASS [CON-days-since-003] INCIDENT valid open, unclassified \nPASS [CON-days-since-003] INCIDENT valid closed before classification \nPASS [CON-days-since-003] BOARD_JSON valid board on launch day \nPASS [CON-days-since-003] ADMIN_CLASSIFY valid classify as kit with minutes \nPASS [CON-days-since-003] APP_MANIFEST invalid seeded: unknown check id \nPASS [CON-days-since-003] APP_MANIFEST invalid seeded: scheduled check without schedule \nPASS [CON-days-since-003] APP_MANIFEST invalid seeded: class outside Canary::Checks \nPASS [CON-days-since-003] APP_MANIFEST invalid seeded: endpoint not a kit id \nPASS [CON-days-since-003] INCIDENT invalid seeded: open incident with cause pending \nPASS [CON-days-since-003] INCIDENT invalid seeded: closed incident with cause null \nPASS [CON-days-since-003] INCIDENT invalid seeded: email leaked as extra field \nPASS [CON-days-since-003] BOARD_JSON invalid seeded: negative days \nPASS [CON-days-since-003] BOARD_JSON invalid seeded: check status unknown \nPASS [CON-days-since-003] ADMIN_CLASSIFY invalid seeded: owner cannot set pending \nPASS [CON-days-since-003] ADMIN_CLASSIFY invalid seeded: negative minutes \nRESULT: PASS (60 cases, 0 failed)"
+    },
+    {
+      "group": "contract",
+      "name": "fixtures",
+      "cmd": "python ../aeom/scripts/check_fixtures.py validate --project .",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 0.5,
+      "tail": "WARN: kit-oauth: rate limits unknown � make sure an error_state acceptance item covers 429/403\nOK: 2 service(s), 12 endpoint(s): every fixture is a real capture\nRESULT: PASS"
+    },
+    {
+      "group": "contract",
+      "name": "kit-client-replay",
+      "cmd": "bash rd bundle exec rspec spec/lib/kit spec/lib/webhooks",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 1,
+      "pass": false,
+      "duration_s": 3.9,
+      "tail": "# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:59:in 'Bundler::CLI::Exec#kernel_load'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:23:in 'Bundler::CLI::Exec#run'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:452:in 'Bundler::CLI#exec'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/command.rb:28:in 'Bundler::Thor::Command#run'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/invocation.rb:127:in 'Bundler::Thor::Invocation#invoke_command'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor.rb:538:in 'Bundler::Thor.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:35:in 'Bundler::CLI.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/base.rb:584:in 'Bundler::Thor::Base::ClassMethods#start'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:29:in 'Bundler::CLI.start'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:28:in 'block in <top (required)>'\n# /usr/local/lib/ruby/3.4.0/bundler/friendly_errors.rb:117:in 'Bundler.with_friendly_errors'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:20:in '<top (required)>'\n# /usr/local/bin/bundle:25:in 'Kernel#load'\n# /usr/local/bin/bundle:25:in '<main>'\n# \n#   Showing full backtrace because every line was filtered out.\n#   See docs for RSpec::Configuration#backtrace_exclusion_patterns and\n#   RSpec::Configuration#backtrace_inclusion_patterns for more information.\n\nAn error occurred while loading ./spec/lib/webhooks.\nFailure/Error: __send__(method, file)\n\nLoadError:\n  cannot load such file -- /app/spec/lib/webhooks\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:2144:in 'Kernel#load'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:2144:in 'RSpec::Core::Configuration#load_file_handling_errors'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1643:in 'block in RSpec::Core::Configuration#load_spec_files'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1641:in 'Array#each'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/configuration.rb:1641:in 'RSpec::Core::Configuration#load_spec_files'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:102:in 'RSpec::Core::Runner#setup'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:86:in 'RSpec::Core::Runner#run'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:71:in 'RSpec::Core::Runner.run'\n# /usr/local/bundle/gems/rspec-core-3.13.7/lib/rspec/core/runner.rb:45:in 'RSpec::Core::Runner.invoke'\n# /usr/local/bundle/gems/rspec-core-3.13.7/exe/rspec:4:in '<top (required)>'\n# /usr/local/bundle/bin/rspec:25:in 'Kernel#load'\n# /usr/local/bundle/bin/rspec:25:in '<top (required)>'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:59:in 'Kernel.load'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:59:in 'Bundler::CLI::Exec#kernel_load'\n# /usr/local/lib/ruby/3.4.0/bundler/cli/exec.rb:23:in 'Bundler::CLI::Exec#run'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:452:in 'Bundler::CLI#exec'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/command.rb:28:in 'Bundler::Thor::Command#run'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/invocation.rb:127:in 'Bundler::Thor::Invocation#invoke_command'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor.rb:538:in 'Bundler::Thor.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:35:in 'Bundler::CLI.dispatch'\n# /usr/local/lib/ruby/3.4.0/bundler/vendor/thor/lib/thor/base.rb:584:in 'Bundler::Thor::Base::ClassMethods#start'\n# /usr/local/lib/ruby/3.4.0/bundler/cli.rb:29:in 'Bundler::CLI.start'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:28:in 'block in <top (required)>'\n# /usr/local/lib/ruby/3.4.0/bundler/friendly_errors.rb:117:in 'Bundler.with_friendly_errors'\n# /usr/local/lib/ruby/gems/3.4.0/gems/bundler-2.6.9/exe/bundle:20:in '<top (required)>'\n# /usr/local/bin/bundle:25:in 'Kernel#load'\n# /usr/local/bin/bundle:25:in '<main>'\n# \n#   Showing full backtrace because every line was filtered out.\n#   See docs for RSpec::Configuration#backtrace_exclusion_patterns and\n#   RSpec::Configuration#backtrace_inclusion_patterns for more information.\nNo examples found.\n\n\nFinished in 0.00006 seconds (files took 0.39595 seconds to load)\n0 examples, 0 failures, 2 errors occurred outside of examples"
+    },
+    {
+      "group": "property",
+      "name": "properties",
+      "cmd": "bash rd bundle exec rspec --tag property",
+      "cwd": "D:\\aeom projects\\days-since",
+      "exit": 0,
+      "pass": true,
+      "duration_s": 3.2,
+      "tail": "Run options: include {property: true}\n\nAll examples were filtered out\n\n\nFinished in 0.0006 seconds (files took 0.17621 seconds to load)\n0 examples, 0 failures"
+    }
+  ],
+  "problems": [],
+  "warnings": [],
+  "failed_checks": [
+    "book",
+    "book",
+    "kit-client-replay"
+  ],
+  "result": "red",
+  "finished": "2026-11-29T15:34:42+00:00"
+}
