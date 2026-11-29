@@ -20,5 +20,6 @@ This book explains everything in this repo, from zero. It's written for Parikshi
 2. Each code file has its own section in `book/code/*.md`, headed exactly `### src/<path>`, followed on the next line by `<!-- sha: <first 12 hex of the file's SHA-256> -->`.
 3. **Files we wrote:** explain every line or every small group of lines. Say what it does, why it's there, and what the Ruby or Rails feature is called, then link to the chapter that teaches it. Quote the code in a fenced block, then explain it.
 4. **Files Rails generated and we haven't touched:** a short paragraph is enough. Say what the file is for, and whether we'll ever need to edit it.
+   The JSON files in `src/config/contracts/` are the one exception: `script/contracts.py write` copies them from the contracts in `.aeom/contracts/`, so the book explains them once, in `04-our-app.md`, and `book_check.py` skips them.
 5. When something surprised us, such as Kit behaving differently from its docs or a Rails gotcha, add it to `03-kit.md` or `02-rails.md` with the evidence.
 6. `python script/book_check.py` must pass. It fails when a file under `src/` has no section, or when a section's sha no longer matches the file, meaning the explanation is stale. It is part of the build's fast checks.

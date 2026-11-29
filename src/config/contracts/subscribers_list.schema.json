@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v4/subscribers",
+  "type": "object",
+  "required": [
+    "subscribers",
+    "pagination"
+  ],
+  "properties": {
+    "subscribers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/subscriber"
+      }
+    },
+    "pagination": {
+      "type": "object",
+      "required": [
+        "has_next_page",
+        "end_cursor",
+        "per_page"
+      ],
+      "properties": {
+        "has_next_page": {
+          "type": "boolean"
+        },
+        "end_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "per_page": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "subscriber": {
+      "type": "object",
+      "required": [
+        "id",
+        "state",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "first_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}

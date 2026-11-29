@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v4/subscribers (201)",
+  "type": "object",
+  "required": [
+    "subscriber"
+  ],
+  "properties": {
+    "subscriber": {
+      "type": "object",
+      "required": [
+        "id",
+        "state",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}

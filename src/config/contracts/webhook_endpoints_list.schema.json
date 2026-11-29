@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v4/webhook_endpoints",
+  "type": "object",
+  "required": [
+    "webhook_endpoints",
+    "pagination"
+  ],
+  "properties": {
+    "webhook_endpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "events",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "pagination": {
+      "type": "object",
+      "required": [
+        "has_next_page"
+      ],
+      "properties": {
+        "has_next_page": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}

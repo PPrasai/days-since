@@ -1,0 +1,62 @@
+{
+  "kit.account.get": {
+    "method": "GET",
+    "path": "/v4/account",
+    "schema": "ACCOUNT_GET"
+  },
+  "kit.oauth.refresh": {
+    "method": "POST",
+    "path": "/v4/oauth/token",
+    "schema": "OAUTH_REFRESH"
+  },
+  "kit.oauth.refresh_reuse": {
+    "method": "POST",
+    "path": "/v4/oauth/token",
+    "schema": "OAUTH_TOKEN"
+  },
+  "kit.oauth.token": {
+    "method": "POST",
+    "path": "/v4/oauth/token",
+    "schema": "OAUTH_TOKEN"
+  },
+  "kit.subscribers.create": {
+    "method": "POST",
+    "path": "/v4/subscribers",
+    "schema": "SUBSCRIBERS_CREATE"
+  },
+  "kit.subscribers.list": {
+    "method": "GET",
+    "path": "/v4/subscribers",
+    "schema": "SUBSCRIBERS_LIST"
+  },
+  "kit.subscribers.list_total": {
+    "method": "GET",
+    "path": "/v4/subscribers?include_total_count=true&per_page=1",
+    "schema": "SUBSCRIBERS_LIST_TOTAL"
+  },
+  "kit.tags.create": {
+    "method": "POST",
+    "path": "/v4/tags",
+    "schema": "TAGS_CREATE"
+  },
+  "kit.tags.list": {
+    "method": "GET",
+    "path": "/v4/tags",
+    "schema": "TAGS_LIST"
+  },
+  "kit.tags.tag_subscriber": {
+    "method": "POST",
+    "path": "/v4/tags/{tag_id}/subscribers/{id}",
+    "schema": "TAGS_TAG_SUBSCRIBER"
+  },
+  "kit.webhook_endpoints.create": {
+    "method": "POST",
+    "path": "/v4/webhook_endpoints",
+    "schema": "WEBHOOK_ENDPOINTS_CREATE"
+  },
+  "kit.webhook_endpoints.list": {
+    "method": "GET",
+    "path": "/v4/webhook_endpoints",
+    "schema": "WEBHOOK_ENDPOINTS_LIST"
+  }
+}

@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /incidents.json",
+  "type": "object",
+  "required": [
+    "generated_at",
+    "launch_date",
+    "signs",
+    "checks",
+    "month",
+    "incidents"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "generated_at": {
+      "type": "string"
+    },
+    "launch_date": {
+      "type": "string"
+    },
+    "signs": {
+      "type": "object",
+      "required": [
+        "kit",
+        "ours"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kit": {
+          "$ref": "#/$defs/sign"
+        },
+        "ours": {
+          "$ref": "#/$defs/sign"
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "priority",
+          "status",
+          "ran_at",
+          "duration_ms"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "should",
+              "could"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "error",
+              "never_run"
+            ]
+          },
+          "ran_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "month": {
+      "type": "object",
+      "required": [
+        "label",
+        "incidents",
+        "median_ttf_minutes",
+        "human_minutes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^20[0-9]{2}-[01][0-9]$"
+        },
+        "incidents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "median_ttf_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "human_minutes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "incidents": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "$defs": {
+    "sign": {
+      "type": "object",
+      "required": [
+        "days",
+        "state",
+        "reset_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "investigating"
+          ]
+        },
+        "reset_at": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-003"
+}

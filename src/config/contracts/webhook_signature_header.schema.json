@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "X-Kit-Signature header value",
+  "type": "string",
+  "pattern": "^t=[0-9]{9,11},v1=[0-9a-f]{64}$",
+  "x-source": "CON-days-since-002"
+}

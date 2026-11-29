@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "config/app_manifest.yml",
+  "type": "object",
+  "required": [
+    "version",
+    "app",
+    "endpoints",
+    "events",
+    "milestones",
+    "checks"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "name",
+        "launch_date",
+        "milestone_tag"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "launch_date": {
+          "type": "string",
+          "pattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]$"
+        },
+        "milestone_tag": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "endpoints": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^kit\\.[a-z_]+\\.[a-z_]+$"
+      }
+    },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z_]+\\.[a-z_]+$"
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "class",
+          "priority",
+          "triggers",
+          "timeout_s"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "contract_drift",
+              "webhook_round_trip",
+              "signature_replay",
+              "token_health",
+              "milestone_correctness",
+              "rate_budget"
+            ]
+          },
+          "class": {
+            "type": "string",
+            "pattern": "^Canary::Checks::[A-Z][A-Za-z]+$"
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "should",
+              "could"
+            ]
+          },
+          "triggers": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "schedule",
+                "event"
+              ]
+            }
+          },
+          "schedule": {
+            "type": "string",
+            "minLength": 3
+          },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
+          }
+        },
+        "if": {
+          "properties": {
+            "triggers": {
+              "contains": {
+                "const": "schedule"
+              }
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "schedule"
+          ]
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-003"
+}

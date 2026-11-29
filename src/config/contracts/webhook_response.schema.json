@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Our response body to Kit",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "received",
+        "duplicates"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "received": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duplicates": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "enum": [
+            "bad_signature",
+            "stale",
+            "malformed",
+            "too_large"
+          ]
+        }
+      }
+    }
+  ],
+  "x-source": "CON-days-since-002"
+}

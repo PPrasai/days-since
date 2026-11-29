@@ -7,7 +7,9 @@ usage: python script/book_check.py [--list-missing]
 import hashlib, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parents[1]
-SKIP = re.compile(r"(\.(png|jpg|jpeg|gif|ico|svg|woff2?|keep)$|^src/Gemfile\.lock$|^src/(log|tmp|storage)/)")
+SKIP = re.compile(r"(\.(png|jpg|jpeg|gif|ico|svg|woff2?|keep)$|^src/Gemfile\.lock$|^src/(log|tmp|storage)/|^src/config/contracts/)")
+# src/config/contracts/ holds byte-copies of the contract schemas, written by script/contracts.py;
+# the contracts in .aeom/contracts/ explain them and `contracts.py check` guards them.
 files = [f for f in subprocess.run(["git", "ls-files", "src"], cwd=root, capture_output=True, text=True).stdout.split("\n")
          if f and not SKIP.search(f)]
 sections = {}

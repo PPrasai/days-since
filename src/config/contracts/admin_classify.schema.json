@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PATCH /admin/incidents/:id body",
+  "type": "object",
+  "required": [
+    "cause"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "cause": {
+      "enum": [
+        "kit",
+        "ours",
+        "infra"
+      ]
+    },
+    "human_minutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    }
+  },
+  "x-source": "CON-days-since-003"
+}

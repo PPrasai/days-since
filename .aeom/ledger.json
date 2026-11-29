@@ -289,6 +289,192 @@
       "evidence_links": [
         ".aeom/architecture/AS-days-since-001.md#11-review-log"
       ]
+    },
+    {
+      "seq": 24,
+      "timestamp": "2026-11-29T14:30:43+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "guards verified: lint PASS, sections 1-8 present, claims tagged, maps to AS-days-since-001 \u00a77 row, script/contracts.py validate PASS recorded in \u00a76 [E1]",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 25,
+      "timestamp": "2026-11-29T14:30:43+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-CON1-01 (hourly reuse probe would rotate tokens); see \u00a78",
+      "actor": "architecture-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 26,
+      "timestamp": "2026-11-29T14:30:44+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-CON1-01 (hourly reuse probe would rotate tokens) addressed (see \u00a78 approve row); validate re-run PASS 60/60",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 27,
+      "timestamp": "2026-11-29T14:30:44+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "required reviewers approve (\u00a78)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 28,
+      "timestamp": "2026-11-29T14:30:45+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen via autonomous_planning (contract in scope); owner sign-off at plan presentation",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/contracts/CON-days-since-001.md#8-review-log"
+      ]
+    },
+    {
+      "seq": 29,
+      "timestamp": "2026-11-29T14:30:45+00:00",
+      "artifact_id": "CON-days-since-002",
+      "artifact_version": "0.1.1",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "guards verified: lint PASS, sections 1-8 present, claims tagged, maps to AS-days-since-001 \u00a77 row, script/contracts.py validate PASS recorded in \u00a76 [E1]",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 30,
+      "timestamp": "2026-11-29T14:30:46+00:00",
+      "artifact_id": "CON-days-since-002",
+      "artifact_version": "0.1.1",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-CON2-01 (I-09 CSRF check vacuous in test env); see \u00a78",
+      "actor": "security-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 31,
+      "timestamp": "2026-11-29T14:30:46+00:00",
+      "artifact_id": "CON-days-since-002",
+      "artifact_version": "0.1.2",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-CON2-01 (I-09 CSRF check vacuous in test env) addressed (see \u00a78 approve row); validate re-run PASS 60/60",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 32,
+      "timestamp": "2026-11-29T14:30:46+00:00",
+      "artifact_id": "CON-days-since-002",
+      "artifact_version": "0.1.2",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "required reviewers approve (\u00a78)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 33,
+      "timestamp": "2026-11-29T14:30:47+00:00",
+      "artifact_id": "CON-days-since-002",
+      "artifact_version": "0.1.2",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen via autonomous_planning (contract in scope); owner sign-off at plan presentation",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/contracts/CON-days-since-002.md#8-review-log"
+      ]
+    },
+    {
+      "seq": 34,
+      "timestamp": "2026-11-29T14:30:47+00:00",
+      "artifact_id": "CON-days-since-003",
+      "artifact_version": "0.1.1",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "guards verified: lint PASS, sections 1-8 present, claims tagged, maps to AS-days-since-001 \u00a77 row, script/contracts.py validate PASS recorded in \u00a76 [E1]",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 35,
+      "timestamp": "2026-11-29T14:30:48+00:00",
+      "artifact_id": "CON-days-since-003",
+      "artifact_version": "0.1.1",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-CON3-01 (endpoints.json not generated), ISS-CON3-02 (milestone baseline/burst undefined); see \u00a78",
+      "actor": "quality-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 36,
+      "timestamp": "2026-11-29T14:30:48+00:00",
+      "artifact_id": "CON-days-since-003",
+      "artifact_version": "0.1.2",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-CON3-01 (endpoints.json not generated), ISS-CON3-02 (milestone baseline/burst undefined) addressed (see \u00a78 approve row); validate re-run PASS 60/60",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 37,
+      "timestamp": "2026-11-29T14:30:48+00:00",
+      "artifact_id": "CON-days-since-003",
+      "artifact_version": "0.1.2",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "required reviewers approve (\u00a78)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 38,
+      "timestamp": "2026-11-29T14:30:49+00:00",
+      "artifact_id": "CON-days-since-003",
+      "artifact_version": "0.1.2",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen via autonomous_planning (contract in scope); owner sign-off at plan presentation",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/contracts/CON-days-since-003.md#8-review-log"
+      ]
     }
   ]
 }

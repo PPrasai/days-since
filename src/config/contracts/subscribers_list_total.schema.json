@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v4/subscribers?include_total_count=true&per_page=1",
+  "type": "object",
+  "required": [
+    "subscribers",
+    "pagination"
+  ],
+  "properties": {
+    "subscribers": {
+      "type": "array"
+    },
+    "pagination": {
+      "type": "object",
+      "required": [
+        "total_count",
+        "has_next_page"
+      ],
+      "properties": {
+        "total_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "has_next_page": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}

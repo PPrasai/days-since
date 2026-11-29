@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v4/webhook_endpoints (201)",
+  "type": "object",
+  "required": [
+    "webhook_endpoint"
+  ],
+  "properties": {
+    "webhook_endpoint": {
+      "type": "object",
+      "required": [
+        "id",
+        "url",
+        "events",
+        "status",
+        "secret"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "string"
+        },
+        "previous_secret_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}

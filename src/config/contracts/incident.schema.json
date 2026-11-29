@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Incident as published in /incidents.json",
+  "type": "object",
+  "required": [
+    "id",
+    "check_id",
+    "title",
+    "state",
+    "cause",
+    "opened_at",
+    "closed_at",
+    "ttf_minutes",
+    "human_minutes",
+    "found_while_building",
+    "note"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "check_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state": {
+      "enum": [
+        "open",
+        "closed"
+      ]
+    },
+    "cause": {
+      "enum": [
+        "kit",
+        "ours",
+        "infra",
+        "pending",
+        null
+      ]
+    },
+    "opened_at": {
+      "type": "string"
+    },
+    "closed_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ttf_minutes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "human_minutes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "found_while_building": {
+      "type": "boolean"
+    },
+    "note": {
+      "type": "string"
+    },
+    "github_issue_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "open"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "closed_at": {
+            "const": null
+          },
+          "ttf_minutes": {
+            "const": null
+          },
+          "cause": {
+            "enum": [
+              "kit",
+              "ours",
+              "infra",
+              null
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "closed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "closed_at": {
+            "type": "string"
+          },
+          "ttf_minutes": {
+            "type": "integer"
+          },
+          "cause": {
+            "enum": [
+              "kit",
+              "ours",
+              "infra",
+              "pending"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "x-source": "CON-days-since-003"
+}

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v4/account",
+  "type": "object",
+  "required": [
+    "account"
+  ],
+  "properties": {
+    "account": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "plan_type",
+        "plan"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "plan_type": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "object",
+          "required": [
+            "plan_type",
+            "on_trial"
+          ],
+          "properties": {
+            "plan_type": {
+              "type": "string"
+            },
+            "on_trial": {
+              "type": "boolean"
+            },
+            "trial_lapse_date": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subscriber_limit": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-source": "CON-days-since-001"
+}
