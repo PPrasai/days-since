@@ -26,6 +26,14 @@
           "schema": "src/app/lib/kit/response_shapes.rb#SUBSCRIBERS_LIST"
         },
         {
+          "id": "kit.subscribers.list_total",
+          "method": "GET",
+          "path": "/v4/subscribers?include_total_count=true&per_page=1",
+          "fixture": "fixtures/external/kit/subscribers_list.total_count.json",
+          "error_fixtures": [],
+          "schema": "src/app/lib/kit/response_shapes.rb#SUBSCRIBERS_LIST_TOTAL"
+        },
+        {
           "id": "kit.subscribers.create",
           "method": "POST",
           "path": "/v4/subscribers",

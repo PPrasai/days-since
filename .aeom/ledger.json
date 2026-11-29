@@ -227,6 +227,68 @@
       "evidence_links": [
         ".aeom/spikes/SPK-days-since-001.md"
       ]
+    },
+    {
+      "seq": 19,
+      "timestamp": "2026-11-29T14:22:31+00:00",
+      "artifact_id": "AS-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "draft",
+      "to_state": "review",
+      "trigger": "submit_for_review",
+      "authority": "workflow_routing D5; guards verified: lint PASS, sections 1-11 present, claims tagged, 0 blocking questions (A-AS-01..04, A-01/02 non-blocking with owner+path)",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 20,
+      "timestamp": "2026-11-29T14:22:32+00:00",
+      "artifact_id": "AS-days-since-001",
+      "artifact_version": "0.1.1",
+      "from_state": "review",
+      "to_state": "revise",
+      "trigger": "revision_requested",
+      "authority": "any_required_reviewer; ISS-AS-01 (QA-10 contradictory agent permissions), ISS-AS-02 (round-trip check had no stimulus), ISS-AS-03 (QA-08 undefined start date); see \u00a711",
+      "actor": "architecture-reviewer",
+      "evidence_links": []
+    },
+    {
+      "seq": 21,
+      "timestamp": "2026-11-29T14:22:32+00:00",
+      "artifact_id": "AS-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "ISS-AS-01..03 addressed in QA-10, \u00a73 RunCheckJob row + A-AS-04, QA-08; v0.1.1",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 22,
+      "timestamp": "2026-11-29T14:22:33+00:00",
+      "artifact_id": "AS-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "architecture + quality approve v0.1.1 (\u00a711), lightweight required reviewers",
+      "actor": "harness",
+      "evidence_links": []
+    },
+    {
+      "seq": 23,
+      "timestamp": "2026-11-29T14:22:33+00:00",
+      "artifact_id": "AS-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "approved_to_frozen.high via autonomous_planning (architecture_spec in scope); owner sign-off at plan presentation",
+      "actor": "planning-actor",
+      "evidence_links": [
+        ".aeom/architecture/AS-days-since-001.md#11-review-log"
+      ]
     }
   ]
 }

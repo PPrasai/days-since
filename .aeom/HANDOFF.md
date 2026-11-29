@@ -2,12 +2,14 @@
 
 **Reader:** the next planning agent (Opus). Read this file, then `../aeom/CLAUDE.md`, then the frozen artifacts listed in §2. The ledger (`.aeom/ledger.json`) is the source of truth for state.
 
-## 0. RESUME HERE — 2026-11-29 ~14:20 UTC (ledger seq 18). Planning ≈ 40 % to implementation-ready.
+## 0. RESUME HERE — 2026-11-29 (ledger seq 23). Planning ≈ 55 % to implementation-ready.
+
+**Done this session:** AS-days-since-001 frozen v0.1.2 (`.aeom/architecture/`). New fixture `kit.subscribers.list_total` (`?include_total_count=true`, real `pagination.total_count`), needed for milestones (ADR-02). Key AS choices: dedupe on `events[].id`; refresh at < 24 h left; manifest generates the recurring schedule (A-AS-03 fallback: generated `recurring.yml`); agent triggered by an app-opened GitHub issue (A-AS-01: capture the create-issue fixture once the repo is public); `/admin` basic auth for classify + human minutes; env-only secrets; QA-01..QA-12 each name a spec path.
 
 **STEP RULE:** after each step, update this §0, give a percent estimate, and continue. Stop only if a fresh session would help more. Implementation starts only when the owner runs `/start-implementation`.
 
 **Next steps, in order:**
-1. **AS-days-since-001** (lightweight: §1–3, §5, §10 mandatory, others may be N/A with a reason). Depends on PO, FM, SPK-001, DIS-001. Must cover the following:
+1. ~~AS-days-since-001~~ DONE (lightweight: §1–3, §5, §10 mandatory, others may be N/A with a reason). Depends on PO, FM, SPK-001, DIS-001. Must cover the following:
    - Components: web (Puma + Solid Queue plugin), SQLite.
    - Models: `KitConnection` (encrypted tokens via Active Record encryption), `WebhookEvent` (event id unique, no email stored), `CheckRun`, `Incident` (cause kit/ours/infra/pending; opened/closed/classified_at; human_minutes), `Milestone`.
    - `Kit::Client` (Faraday, timing and rate counter middleware).
