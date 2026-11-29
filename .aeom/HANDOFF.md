@@ -27,7 +27,7 @@
    - CON-001: Kit client and OAuth. Bind the fixtures in `.aeom/external_deps.json`; the shape constants are at `src/app/lib/kit/response_shapes.rb#…`.
    - CON-002: webhook ingress. Use the verified scheme from SPK-001 and the fixtures in `fixtures/external/kit/webhooks/`.
    - CON-003: the public page, the incident model and the manifest schema.
-3. **SPEC-days-since-001:**
+3. **SPEC-days-since-001** (its Ground Rules and Definition of Done must include **the book**, see §1):
    - Slice 0 is the walking skeleton:
      - a coming-soon page;
      - `/up`;
@@ -40,7 +40,7 @@
    - `python ../aeom/scripts/acceptance.py init --project .`, following `templates/ACCEPTANCE_SUITE.md`.
    - Include `requires_live` items for Kit and error-state items for 401, 422, 429 and `invalid_grant`.
    - Then validate, seal, review and freeze.
-5. **`.aeom/build.json`** (stack packs from `../aeom/knowledge/gotchas/`; the fast check is `./rd bundle exec rspec`). Then run `python ../aeom/scripts/build_session.py readiness --project .` until it's green.
+5. **`.aeom/build.json`** (stack packs from `../aeom/knowledge/gotchas/`). The fast checks are `./rd bundle exec rspec` **and `python script/book_check.py`**. Then run `python ../aeom/scripts/build_session.py readiness --project .` until it's green.
 6. Write `.aeom/PLAN.md` and present it to the owner. Stop. The owner launches `/start-implementation`, Sonnet builds, and the evaluator uses Opus.
 
 **Deadline:** live at rails.pprasai.io by **2026-12-01**. This is a CV claim. If time runs short, ship Slice 0 and the Must slices first, and cut Should/Could.
@@ -56,6 +56,11 @@
   - The agent loop uses the Claude Code GitHub Action with the owner's subscription token (`claude setup-token`, saved as a repo secret). Verify the setup steps against the Action's docs when wiring it.
   - Ollama and fine-tuning are out of scope for now. The owner has local models and Colab credits if this comes back later.
 - **Tooling:** Ruby runs only in Docker via `./rd`, with no local Ruby.
+- **The book (owner request, 2026-11-29):**
+  - `book/` explains Ruby, Rails, Kit, our app, AEOM, and **every file in `src/` line by line**, so the owner can learn from it.
+  - Rules are in `book/README.md`. Every commit that changes `src/` updates `book/code/*.md` in the same commit, with a sha marker per file.
+  - `python script/book_check.py` fails on any missing or stale explanation. It is a fast check in `build.json` and part of every slice's Definition of Done.
+  - The implementer writes it and the reviewers check it. Today: 84 generated files, 0 explained. Slice 0 should explain the generated files briefly and start chapters 01–04.
 - **Public text:** must read as human-written, with no long dashes (memory `feedback-human-voice-writing`). Never name RamSoft's internal tools.
 
 ## 2. Artifacts and state
