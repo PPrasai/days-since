@@ -1,0 +1,9 @@
+{
+  "project": "days-since",
+  "route": "overview",
+  "profile": "lightweight",
+  "owner": "Parikshit Prasai",
+  "created": "2026-11-29T13:28:03+00:00",
+  "profile_rule": "Profile may be raised (ledger-visible, medium-tier), never lowered. See aeom/harness/project_profiles.json.",
+  "implementation_gate": "Implementation is a separate step initiated explicitly by the user. The Harness reports readiness and waits. See workflow_routing.json#phases.implementation."
+}

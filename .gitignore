@@ -1,0 +1,21 @@
+# Secrets
+.env
+.env.*
+!.env.example
+src/config/master.key
+src/config/credentials/*.key
+
+# Rails runtime
+src/log/*
+src/tmp/*
+src/storage/*
+!src/log/.keep
+!src/tmp/.keep
+!src/storage/.keep
+src/public/assets
+src/node_modules/
+
+# Tooling noise
+.playwright-mcp/
+*.swp
+.DS_Store
