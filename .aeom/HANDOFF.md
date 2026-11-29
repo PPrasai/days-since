@@ -78,7 +78,7 @@
   - `python script/book_check.py` fails on any missing or stale explanation. It is a fast check in `build.json` and part of every slice's Definition of Done.
   - The implementer writes it and the reviewers check it. Today: 84 generated files, 0 explained. Slice 0 should explain the generated files briefly and start chapters 01–04.
 - **Decisions of 2026-11-29 (evening):**
-  - A-02 = YES: the repo is public under PPrasai.
+  - A-02 = YES: the repo is public at https://github.com/PPrasai/days-since (created and `main` pushed 2026-11-29). Since the repo exists, CON-004's GitHub create-issue fixture can now be captured, but creating an issue is public, so ask the owner first.
   - History was rewritten so no personal mailbox appears in file contents. The pre-rewrite branch was deleted.
   - Commit author stays letters.prasai@gmail.com (the owner's GitHub email, fine to expose).
   - **Emails for test and canary signups:** the owner's Yahoo and Hotmail addresses, and the work Gmail only if there is no other way. The addresses are in the agent memory (`reference-signup-emails`) and `.env`, never in the repo. `CANARY_EMAIL_TEMPLATE` should use the Hotmail address with `+dsrt{n}` (Outlook supports plus-addresses, Yahoo does not [E4 Claude]).
@@ -137,5 +137,7 @@
 - A-01: answered in chat 2026-11-29. The open item is which server hosts rails.pprasai.io.
 
 ## 5. Commits
+
+The remote is `origin` = git@github.com:PPrasai/days-since.git. Push only what the owner has approved (repo creation and the first push were approved 2026-11-29).
 
 All work up to ledger seq 18 is committed (see `git log`). Before every commit, scan staged files for .env values.
