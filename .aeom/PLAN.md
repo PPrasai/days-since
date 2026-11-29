@@ -34,12 +34,12 @@ A small real Kit app, **Milestone Confetti**: it tags the subscriber who takes t
 
 If 2026-12-01 gets tight, cut in this order: Slice 6, then the should items, then board polish.
 
-## What the owner needs to decide before or during the build
+## Owner decisions
 
-1. **A-01:** OK to run rails.pprasai.io on the PetCare VPS, with DNS pointed there? Slice 0's deploy step waits for this.
-2. **A-02:** a public GitHub repo under PPrasai? CI, GHCR and Slice 6 wait for this.
-3. **Your email in git history:** `.aeom/HANDOFF.md` held your canary plus-addresses. They are masked now, but earlier commits still contain them. Before the repo goes public, either accept that, or let me rewrite those commits (the repo is local only, so this is safe now).
-4. **Kit plan after the trial ends on 2026-12-13.**
+1. **A-01, still open:** which server hosts rails.pprasai.io. The recommended answer is the existing VPS behind its Caddy, with one DNS record added.
+2. **A-02, decided:** the repo is public under PPrasai.
+3. **Decided:** history rewritten so no personal mailbox appears in the files. Test and canary signups use the Yahoo and Hotmail addresses kept in `.env`, and the work Gmail only if there is no other way.
+4. **Decided:** no paid Kit plan. At the end of the trial, a new free account. The swap checklist is in HANDOFF §4.
 
 ## How to start
 

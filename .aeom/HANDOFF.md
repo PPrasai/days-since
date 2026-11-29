@@ -18,7 +18,7 @@
 - `KIT_TEST_ACCESS_TOKEN` expires about 2026-12-01 14:00 UTC.
 - Endpoint 6030 was still `active` on 2026-11-29.
 
-**Open owner decisions:** A-01 (VPS/DNS), A-02 (public repo), the email in git history (PLAN.md item 3), and the Kit plan after 2026-12-13.
+**Open owner decisions:** only A-01 (which server hosts rails.pprasai.io). A-02, the git history and the Kit plan are decided (§1).
 
 **STEP RULE:** after each step, update this §0, give a percent estimate, and continue. Stop only if a fresh session would help more. Implementation starts only when the owner runs `/start-implementation`.
 
@@ -77,6 +77,12 @@
   - Rules are in `book/README.md`. Every commit that changes `src/` updates `book/code/*.md` in the same commit, with a sha marker per file.
   - `python script/book_check.py` fails on any missing or stale explanation. It is a fast check in `build.json` and part of every slice's Definition of Done.
   - The implementer writes it and the reviewers check it. Today: 84 generated files, 0 explained. Slice 0 should explain the generated files briefly and start chapters 01–04.
+- **Decisions of 2026-11-29 (evening):**
+  - A-02 = YES: the repo is public under PPrasai.
+  - History was rewritten so no personal mailbox appears in file contents. The pre-rewrite branch was deleted.
+  - Commit author stays letters.prasai@gmail.com (the owner's GitHub email, fine to expose).
+  - **Emails for test and canary signups:** the owner's Yahoo and Hotmail addresses, and the work Gmail only if there is no other way. The addresses are in the agent memory (`reference-signup-emails`) and `.env`, never in the repo. `CANARY_EMAIL_TEMPLATE` should use the Hotmail address with `+dsrt{n}` (Outlook supports plus-addresses, Yahoo does not [E4 Claude]).
+  - **Kit plan:** no spending. When the trial ends (2026-12-13), the owner creates a new Kit account, and we re-register the app and update `.env` and the VPS secrets. The swap checklist is in §4.
 - **Public text:** must read as human-written, with no long dashes (memory `feedback-human-voice-writing`). Never name RamSoft's internal tools.
 
 ## 2. Artifacts and state
@@ -102,7 +108,7 @@
   - Creator trial, ends 2026-12-13. Account id 3026017.
   - Draft app 6302: API on, Secure application on. Redirect URIs `https://localhost:3000/auth/kit/callback` and `https://rails.pprasai.io/auth/kit/callback` (Kit rejects `http://`, even for localhost). Authorization URL `https://rails.pprasai.io/auth/kit`.
   - Tag `days-since-canary` = 26586596.
-  - Canary subscribers: `canary alias dscanary1` (4412185600) and `+dscanary2` (4412206103).
+  - Canary subscribers: two plus-aliases of an old owner mailbox (4412185600, 4412206103). They live only in this trial account and are never written in the repo.
   - Webhook endpoint **6030** points to `https://rails.pprasai.io/webhooks/kit` for `subscriber.created`. Its secret is in `.env`. Kit may disable it while the site is down (PO R-04).
 - **Endpoints:**
   - Token: `POST https://api.kit.com/v4/oauth/token` (`app.kit.com/oauth/token` also works).
@@ -121,7 +127,14 @@
 
 - A-01: OK to put rails.pprasai.io on the PetCare VPS, and point DNS at it?
 - A-02: public GitHub repo under PPrasai?
-- Kit plan after the trial ends on 2026-12-13.
+- Kit account swap at trial end (decided: new free account, no spend). Checklist:
+  1. New draft app with both redirect URIs → `KIT_CLIENT_ID`, `KIT_CLIENT_SECRET`.
+  2. Run OAuth again on the live site. The new `KitConnection` gets a new `baseline_total`.
+  3. Create a new webhook endpoint (`bin/rails kit:webhook:recreate`) → `KIT_WEBHOOK_SECRET`, `KIT_WEBHOOK_ENDPOINT_ID`.
+  4. Create the `milestone-reader` tag again (this happens on first use).
+  5. **ACC AC-010 names account 3026017.** It needs a `raise_change_request` to read the id from `GET /v4/account`. Do this at the swap, or in Slice 2.
+  6. Log the swap on the timeline as cause "ours" (a planned change), if it causes check failures.
+- A-01: answered in chat 2026-11-29. The open item is which server hosts rails.pprasai.io.
 
 ## 5. Commits
 
