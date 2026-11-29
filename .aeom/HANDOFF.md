@@ -4,18 +4,22 @@
 
 ## 0. RESUME HERE: 2026-11-29, BUILD SESSION #1 ACTIVE. Slice 0 built, gate green (about 25 % of the plan).
 
-**State:** Slice 0 (walking skeleton) is implemented in the working tree and NOT committed. `build_gate.py --stage full` is green, book 86/86, contracts check passes. Reviews done on Opus (spec and quality); all their issues fixed. Evaluator found F-1 (live_checks default URL) and F-2 (html lang); both fixed, a narrow re-check is pending: see `.aeom/evidence/eval-SLICE-0-*.md`. AC-006 gets NO mark until the owner deploys and the live check passes against https://rails.pprasai.io.
+**State:** Slice 0 (walking skeleton) is COMMITTED and PUSHED to PPrasai/days-since `main` (owner approved 2026-11-29 evening; head d3ff8e2). Gate green locally, book 86/86. GitHub: `ci` green; `deploy` image job green (production image built on Linux and pushed to private GHCR as ghcr.io/pprasai/days-since:<sha>); the `deploy` (SSH) job is skipped because no repo secrets/variables are set yet. Evaluator re-check of F-1 and F-2: PASS (`.aeom/evidence/eval-SLICE-0-recheck-*.md`). AC-006 gets NO mark until the live check passes on https://rails.pprasai.io.
 
-**Owner steps open:** (1) say yes to commit and push Slice 0; (2) VPS: follow `deploy/README.md` steps 1 to 4 (CI key, bootstrap-vps.sh, `/opt/pprasai/projects/days-since/.env`, Caddy block into `D:\pprasai.io\deploy\Caddyfile`); DNS is already covered by the wildcard record (179.197.255.107, confirmed); (3) GitHub secrets/variables (README step 5), then Actions, deploy, Run workflow.
+**CI lessons (first run on Linux, both fixed):** (1) files made on Windows lost the exec bit in git; fixed with `git update-index --chmod=+x` (do this for any new bin/ or script file); (2) book sha markers hash raw bytes, so a CRLF working copy gives a different hash than Linux CI. `.gitattributes` forces LF in git; keep working copies LF, or recompute the marker from `git show HEAD:<file>`.
 
-**Unverified until first real deploy:** `deploy.sh` and its rollback, `bootstrap-vps.sh`, the Caddy block, both workflows.
+**Slice 1 (CAP-003) in progress, uncommitted:** a draft sprint contract is at `.aeom/sprints/CAP-003.md` with 13 listed ambiguities (JSON parsing before signature check, 413 before signature, AC-024 needs CheckRun/Incident from Slice 4 so CAP-003 cannot fully go green alone, handler input, repeated event id inside a delivery, job retry vs exactly-once, etc.). NEXT: have a fresh Opus evaluator review it and resolve the ambiguities against CON-002/AS (raise a change request only if a frozen contract is truly wrong), then the implementer.
 
-**Notes:** `rd` publishes port 3000 only with `RD_PUBLISH=1` (it clashed with ds-dev). `script/init.sh` removes a stale `src/tmp/pids/server.pid`. Sprint contract: `.aeom/sprints/SLICE-0.md`.
+**Owner steps open (morning):** VPS setup per `deploy/README.md` steps 1 to 4 (DNS needs nothing: wildcard covers rails.pprasai.io); then GitHub secrets and variables (step 5: DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS, DEPLOY_HOST, DEPLOY_ENABLED); then Actions, deploy, Run workflow.
+
+**Unverified until first real deploy:** `deploy.sh` and its rollback, `bootstrap-vps.sh`, the Caddy block, the SSH deploy job.
+
+**Notes:** `rd` publishes port 3000 only with `RD_PUBLISH=1`. `script/init.sh` removes a stale `src/tmp/pids/server.pid`. Sprint contract for Slice 0: `.aeom/sprints/SLICE-0.md`. `.aeom/build_session.json` stays untracked (runtime state).
 
 **OVERNIGHT (owner asleep, set 2026-11-29):** a one-shot job is scheduled for about 02:03 local on 2026-11-30 to continue with Slice 1 on Sonnet 5.5, uncommitted, no push, no VPS, no GitHub changes. It updates this section after every step. Decisions that need the owner go under "Decisions for the owner" below. The job lives in the Claude session that scheduled it; if that session is closed, start a fresh one with `/start-implementation days-since using days-since/.aeom/HANDOFF.md §0 and PLAN.md`.
 
 **Decisions for the owner (answer in the morning):**
-1. Commit and push Slice 0 to PPrasai/days-since? (needed before the deploy workflow can run)
+1. (resolved: Slice 0 committed and pushed.)
 2. VPS and GitHub setup per `deploy/README.md` steps 1 to 5.
 
 **Next:** after the commit, Slice 1 (webhook ingress, CAP-003), then 2 to 5 per SPEC §2. Deadline: live by 2026-12-01.
