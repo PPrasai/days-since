@@ -2,14 +2,23 @@
 
 **Reader:** the next planning agent (Opus). Read this file, then `../aeom/CLAUDE.md`, then the frozen artifacts listed in §2. The ledger (`.aeom/ledger.json`) is the source of truth for state.
 
-## 0. RESUME HERE — 2026-11-29 (ledger seq 38). Planning ≈ 70 % to implementation-ready.
+## 0. RESUME HERE — 2026-11-29 (ledger seq 48). Planning 100 %: IMPLEMENTATION-READY.
 
-**Done:**
-- AS-days-since-001 frozen v0.1.2. New real fixture `kit.subscribers.list_total` (`pagination.total_count`) for milestones.
-- CON-001 (Kit client + OAuth), CON-002 (webhook ingress), CON-003 (manifest, incidents, board JSON, counter table, milestone rule §2.4) frozen v0.1.2.
-- Schemas live in the contract markdown. `python script/contracts.py validate` extracts them and runs 60 cases (real fixtures + seeded violations), PASS. A live re-fetch of 5 Kit GETs also PASSED. `contracts.py write` copies them to `src/config/contracts/` (+ `endpoints.json`). **`python script/contracts.py check` must be a fast check in build.json** (drift guard). `book_check.py` skips `src/config/contracts/`.
-- Key contract rules: refresh at < 24 h, reuse probe only after a real refresh; 401 `stale` vs `bad_signature`; one open incident per check; signs reset at `closed_at`; `KitConnection.baseline_total` set at connect; `json_schemer` gem validates in Ruby.
-- **CAP-007 needs CON-days-since-004** (GitHub create-issue) with a real fixture before its slice. It is blocked on A-02 (public repo). Until then `Agent::Notify` stays off behind `AGENT_NOTIFY_ENABLED`.
+`build_session.py readiness` PASSES. The plan for the owner is in `.aeom/PLAN.md`. **Wait for the owner to run `/start-implementation`.** Do not start building.
+
+**Frozen this session:**
+- AS-001, CON-001/002/003, SPEC-001 and ACC-001 (32 items), all v0.1.2.
+- `.aeom/build.json`: fast checks are rspec, `book_check.py` and `contracts.py check`.
+- `script/init.sh`: the `ds-dev` container on :3000. It was tested: `/up` answers 200.
+- `script/contracts.py`: validates the schemas and guards drift.
+- New real fixture `kit.subscribers.list_total`.
+
+**Facts found:**
+- Rails 8.1 dev crashes Puma with the Solid Queue plugin unless there is a dev queue DB. Slice 0 fixes it (SPEC §5.4).
+- `KIT_TEST_ACCESS_TOKEN` expires about 2026-12-01 14:00 UTC.
+- Endpoint 6030 was still `active` on 2026-11-29.
+
+**Open owner decisions:** A-01 (VPS/DNS), A-02 (public repo), the email in git history (PLAN.md item 3), and the Kit plan after 2026-12-13.
 
 **STEP RULE:** after each step, update this §0, give a percent estimate, and continue. Stop only if a fresh session would help more. Implementation starts only when the owner runs `/start-implementation`.
 
@@ -34,7 +43,7 @@
    - CON-001: Kit client and OAuth. Bind the fixtures in `.aeom/external_deps.json`; the shape constants are at `src/app/lib/kit/response_shapes.rb#…`.
    - CON-002: webhook ingress. Use the verified scheme from SPK-001 and the fixtures in `fixtures/external/kit/webhooks/`.
    - CON-003: the public page, the incident model and the manifest schema.
-3. **SPEC-days-since-001** (its Ground Rules and Definition of Done must include **the book**, see §1):
+3. ~~SPEC-days-since-001~~ DONE (its Ground Rules and Definition of Done must include **the book**, see §1):
    - Slice 0 is the walking skeleton:
      - a coming-soon page;
      - `/up`;
@@ -43,12 +52,12 @@
      - removal of the unused `kamal` gem and `config/deploy.yml`.
    - Then one slice per CAP-001…CAP-006, then CAP-007.
    - Copy the PetCare deploy pattern from `../petcare/deploy/` (`deploy.sh`, `bootstrap-vps.sh`, CI user, README).
-4. **Acceptance suite:**
+4. ~~Acceptance suite~~ DONE:
    - `python ../aeom/scripts/acceptance.py init --project .`, following `templates/ACCEPTANCE_SUITE.md`.
    - Include `requires_live` items for Kit and error-state items for 401, 422, 429 and `invalid_grant`.
    - Then validate, seal, review and freeze.
-5. **`.aeom/build.json`** (stack packs from `../aeom/knowledge/gotchas/`). The fast checks are `./rd bundle exec rspec` **and `python script/book_check.py`**. Then run `python ../aeom/scripts/build_session.py readiness --project .` until it's green.
-6. Write `.aeom/PLAN.md` and present it to the owner. Stop. The owner launches `/start-implementation`, Sonnet builds, and the evaluator uses Opus.
+5. ~~`.aeom/build.json`~~ DONE (stack packs from `../aeom/knowledge/gotchas/`). The fast checks are `./rd bundle exec rspec` **and `python script/book_check.py`**. Then run `python ../aeom/scripts/build_session.py readiness --project .` until it's green.
+6. ~~Write `.aeom/PLAN.md`~~ DONE. and present it to the owner. Stop. The owner launches `/start-implementation`, Sonnet builds, and the evaluator uses Opus.
 
 **Deadline:** live at rails.pprasai.io by **2026-12-01**. This is a CV claim. If time runs short, ship Slice 0 and the Must slices first, and cut Should/Could.
 

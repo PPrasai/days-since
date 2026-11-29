@@ -1,0 +1,51 @@
+{
+  "project_root": ".",
+  "init": "bash script/init.sh",
+  "smoke": "curl -fsS http://localhost:3000/up",
+  "base_url": "http://localhost:3000",
+  "checks": {
+    "fast": [
+      {"name": "rspec", "cmd": "bash rd bundle exec rspec --tag ~live", "timeout_s": 300},
+      {"name": "book", "cmd": "python script/book_check.py", "timeout_s": 30},
+      {"name": "contracts-sync", "cmd": "python script/contracts.py check", "timeout_s": 30}
+    ],
+    "full": [
+      {"name": "rspec", "cmd": "bash rd bundle exec rspec --tag ~live", "timeout_s": 900},
+      {"name": "rubocop", "cmd": "bash rd bin/rubocop", "timeout_s": 300},
+      {"name": "brakeman", "cmd": "bash rd bin/brakeman --no-pager -q", "timeout_s": 300},
+      {"name": "book", "cmd": "python script/book_check.py", "timeout_s": 30}
+    ],
+    "contract": [
+      {"name": "contracts-validate", "cmd": "python script/contracts.py validate", "timeout_s": 60},
+      {"name": "fixtures", "cmd": "python ../aeom/scripts/check_fixtures.py validate --project .", "timeout_s": 60},
+      {"name": "kit-client-replay", "cmd": "bash rd bundle exec rspec spec/lib/kit spec/lib/webhooks", "timeout_s": 300}
+    ],
+    "property": [
+      {"name": "properties", "cmd": "bash rd bundle exec rspec --tag property", "timeout_s": 600}
+    ],
+    "mutation": [],
+    "live": [
+      {"name": "live", "cmd": "bash script/live_checks.sh", "timeout_s": 900}
+    ]
+  },
+  "fast_check_globs": ["src/**", "book/**", "script/**"],
+  "post_edit_checks": "fast",
+  "stop_stage": "full",
+  "locked_paths": [
+    ".aeom/acceptance/**",
+    ".aeom/contracts/**",
+    ".aeom/architecture/**",
+    ".aeom/spikes/**",
+    ".aeom/discoveries/DIS-days-since-001.md",
+    ".aeom/PO-*.md",
+    ".aeom/FM-*.md",
+    ".aeom/SPEC-*.md",
+    "fixtures/external/**",
+    "src/config/contracts/**",
+    "script/contracts.py",
+    "script/book_check.py",
+    "book/README.md"
+  ],
+  "e2e_budgets": {"console_errors": 0, "failed_requests": 0},
+  "stack_packs": ["external-apis"]
+}

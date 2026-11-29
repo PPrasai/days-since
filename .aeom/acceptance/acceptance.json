@@ -1,0 +1,322 @@
+{
+  "suite_version": "1.0.0",
+  "project": "days-since",
+  "acc_artifact": "ACC-days-since-001",
+  "base_url": "http://localhost:3000",
+  "deferred_capabilities": [
+    {"id": "CAP-007", "reason": "Should. Blocked on PO A-02 (public repo) and on a real GitHub create-issue fixture (AS A-AS-01) that CON-days-since-004 must bind. Items are added by raise_change_request when SPEC Slice 6 starts."},
+    {"id": "CAP-008", "reason": "Could. Planted-failure evals are cut for the 2026-12-01 deadline (SPEC §2 cut order); the Canary seam exists, no slice is committed."},
+    {"id": "CAP-009", "reason": "Could. The shared load test is cut for the deadline; QA-01 already measures 100-event deliveries in specs (AC-022)."},
+    {"id": "CAP-010", "reason": "Won't this release (PO §4): no delivery-history API was found in the captured Kit surface (PO A-04)."}
+  ],
+  "items": [
+    {
+      "id": "AC-001", "capability": "CAP-001", "category": "functional", "priority": "must",
+      "title": "The board shows both signs, the checks, the timeline, this month and how it works",
+      "given": "WHILE the app runs with seeds loaded and at least one run of every check recorded",
+      "when": "WHEN a reader opens /",
+      "then": "THE SYSTEM SHALL show 'Days since Kit surprised us' and 'Days since we surprised ourselves' each with a whole number of days, one row per manifest check with its last result and time, a timeline listing the two seed entries (cause Kit, marked as found while building), a block with this month's incident count, median time to fix and human minutes, a 'how this works' section, and a footer saying the site is independent and not made by Kit, with 0 console errors",
+      "steps": ["bash script/init.sh", "bash rd bin/rails canary:run_all", "Open http://localhost:3000/", "Read each region and count the check rows against config/app_manifest.yml", "Read the console"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §4 CAP-001", "CON-days-since-003 I-08", "AS QA-08"]
+    },
+    {
+      "id": "AC-002", "capability": "CAP-001", "category": "empty_state", "priority": "must",
+      "title": "A fresh install says checks have not run yet instead of showing them as passing",
+      "given": "WHILE the database has the seeds but no check run",
+      "when": "WHEN a reader opens /",
+      "then": "THE SYSTEM SHALL show every check row as 'not run yet' with no time, SHALL NOT show any check as passing, and SHALL still show both signs and the seed timeline",
+      "steps": ["Reset the dev database and seed it (bash rd bin/rails db:reset)", "bash script/init.sh", "Open /", "Read every check row"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §4 CAP-001", "CON-days-since-003 BOARD_JSON status never_run"]
+    },
+    {
+      "id": "AC-003", "capability": "CAP-001", "category": "ui_state", "priority": "must",
+      "title": "An open, unclassified incident puts both signs into 'investigating' without resetting them",
+      "given": "WHILE one check is failing and its incident is open with no cause",
+      "when": "WHEN a reader opens /, then the owner classifies it as Kit, then the check passes again",
+      "then": "THE SYSTEM SHALL first show both signs as 'investigating' with their day counts unchanged, then only the Kit sign as investigating, then the Kit sign reset to 0 days with the incident listed as closed with cause Kit and its time to fix",
+      "steps": ["bash rd bin/rails kit:connect_from_env", "Make token_health fail: bash rd bin/rails runner 'KitConnection.first.update!(access_token: \"revoked\")' then bash rd bin/rails canary:run[token_health]", "Open / and read both signs", "Open /admin, classify the incident as Kit", "Reload / and read both signs", "bash rd bin/rails kit:refresh_now, run canary:run[token_health] again, reload / and read the Kit sign and the timeline row"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §9 A-03", "CON-days-since-003 §2.3 C-2, C-3, C-4"]
+    },
+    {
+      "id": "AC-004", "capability": "CAP-001", "category": "visual", "priority": "must",
+      "title": "The board reads well on a phone and on a desktop",
+      "given": "WHILE the board has seeds and check results",
+      "when": "WHEN it is rendered at 390 px and at 1280 px wide",
+      "then": "THE SYSTEM SHALL show no horizontal scroll at either width, both signs readable without zooming, and at 1280 px both signs and the check rows visible in the first screen",
+      "steps": ["Open / at 390x844 and take a screenshot", "Open / at 1280x800 and take a screenshot", "Check document.documentElement.scrollWidth <= window.innerWidth at both widths"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §2 Kit hiring team: see it in two minutes"]
+    },
+    {
+      "id": "AC-005", "capability": "CAP-001", "category": "functional", "priority": "must",
+      "title": "/incidents.json matches its published schema in every board state",
+      "when": "WHEN /incidents.json is requested with no incidents, an open one, a closed Kit one and a closed pending one",
+      "then": "THE SYSTEM SHALL return 200 with a body that passes BOARD_JSON, each incident passing INCIDENT, newest first",
+      "steps": ["bash rd bundle exec rspec spec/requests/board_json_spec.rb"],
+      "verify_by": "contract_test", "check": "bash rd bundle exec rspec spec/requests/board_json_spec.rb",
+      "trace": ["CON-days-since-003 I-04"]
+    },
+    {
+      "id": "AC-006", "capability": "CAP-001", "category": "external_api", "priority": "must", "requires_live": true,
+      "title": "The site answers over HTTPS at rails.pprasai.io",
+      "when": "WHEN https://rails.pprasai.io/up and https://rails.pprasai.io/ are requested from outside the server",
+      "then": "THE SYSTEM SHALL answer both with HTTP 200 over a valid certificate, and / SHALL contain the footer text 'not made by Kit'",
+      "steps": ["curl -fsS https://rails.pprasai.io/up", "curl -fsS https://rails.pprasai.io/ | grep -q 'not made by Kit'"],
+      "verify_by": "live_check", "check": "bash script/live_checks.sh site",
+      "trace": ["PO §7 Site live", "AS QA-12"]
+    },
+    {
+      "id": "AC-007", "capability": "CAP-001", "category": "accessibility", "priority": "should",
+      "title": "The board is usable with a screen reader and by keyboard",
+      "when": "WHEN the board is audited",
+      "then": "THE SYSTEM SHALL score at least 90 on the Lighthouse accessibility audit, and each sign SHALL have a text equivalent that includes its number and state",
+      "steps": ["Run a Lighthouse accessibility audit on http://localhost:3000/", "Read the accessible names of both signs in the accessibility tree"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §4 CAP-001"]
+    },
+    {
+      "id": "AC-010", "capability": "CAP-002", "category": "external_api", "priority": "must", "requires_live": true,
+      "title": "The owner connects their Kit account through Kit's own consent screen",
+      "given": "WHILE no Kit connection exists on rails.pprasai.io",
+      "when": "WHEN the owner opens https://rails.pprasai.io/auth/kit, approves the app on Kit, and is sent back",
+      "then": "THE SYSTEM SHALL land on /admin showing 'Connected to Kit account 3026017' with the token expiry time, and the board SHALL stop showing 'Kit not connected'",
+      "steps": ["Owner opens https://rails.pprasai.io/auth/kit", "Owner approves on app.kit.com", "Read /admin", "Read /"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §4 CAP-002", "CON-days-since-001 §1.2"]
+    },
+    {
+      "id": "AC-011", "capability": "CAP-002", "category": "security", "priority": "must",
+      "title": "A callback with a wrong or missing state is refused",
+      "when": "WHEN /auth/kit/callback is requested with a state that is not the one in the session, or with none",
+      "then": "THE SYSTEM SHALL answer 422 with a page saying the sign-in link expired and to start again, and SHALL NOT call Kit's token endpoint or store anything",
+      "steps": ["bash rd bundle exec rspec spec/requests/auth_kit_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/requests/auth_kit_spec.rb",
+      "trace": ["CON-days-since-001 I-11"]
+    },
+    {
+      "id": "AC-012", "capability": "CAP-002", "category": "error_state", "priority": "must",
+      "title": "A revoked Kit authorization (kit-oauth invalid_grant) is reported, not silent",
+      "given": "WHILE the stored refresh token is rejected by kit-oauth with invalid_grant (fixture oauth_token.invalid_grant.json)",
+      "when": "WHEN the token is due for refresh",
+      "then": "THE SYSTEM SHALL mark the connection lost, open exactly one token_health incident, and the board SHALL show 'Kit connection lost' instead of the normal check result",
+      "steps": ["bash rd bundle exec rspec spec/services/kit/token_manager_spec.rb -e invalid_grant", "bash rd bundle exec rspec spec/requests/board_spec.rb -e 'connection lost'"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/services/kit/token_manager_spec.rb spec/requests/board_spec.rb",
+      "trace": ["CON-days-since-001 I-07", "PO §4 CAP-002"]
+    },
+    {
+      "id": "AC-013", "capability": "CAP-002", "category": "functional", "priority": "must",
+      "title": "Tokens are refreshed before they expire and the newest pair is kept",
+      "property": "FOR ALL expires_at values from now to now + 72 h, a token_health run SHALL refresh exactly when expires_at - now < 24 h, and after any refresh SHALL store both new tokens and expires_at = now + expires_in from the response",
+      "when": "WHEN token_health runs across generated expiry times",
+      "then": "THE SYSTEM SHALL refresh only inside the 24 h window and keep the newest pair",
+      "steps": ["bash rd bundle exec rspec spec/services/kit/token_manager_spec.rb --tag property"],
+      "verify_by": "property_test", "check": "bash rd bundle exec rspec spec/services/kit/token_manager_spec.rb",
+      "trace": ["CON-days-since-001 I-05, I-06", "AS QA-05"]
+    },
+    {
+      "id": "AC-014", "capability": "CAP-002", "category": "external_api", "priority": "must", "requires_live": true,
+      "title": "A real refresh against Kit works and the app keeps working",
+      "given": "WHILE a real Kit connection exists",
+      "when": "WHEN bin/rails kit:refresh_now runs against the real kit-oauth endpoint",
+      "then": "THE SYSTEM SHALL store a new token pair with expires_at about 48 h ahead (from the live expires_in), the next GET /v4/account SHALL return 200, and refresh_reuse_accepted SHALL be recorded",
+      "steps": ["bash script/live_checks.sh refresh"],
+      "verify_by": "live_check", "check": "bash script/live_checks.sh refresh",
+      "trace": ["DIS-days-since-001", "CON-days-since-001 §1.2"]
+    },
+    {
+      "id": "AC-020", "capability": "CAP-003", "category": "security", "priority": "must",
+      "title": "Forged, stale and replayed deliveries are refused",
+      "when": "WHEN /webhooks/kit receives a delivery with a bad v1, no signature header, t 301 s old, t 301 s in the future, or a valid delivery replayed 301 s later",
+      "then": "THE SYSTEM SHALL answer 401 with error bad_signature or stale as CON-002 §2.1 says, store no event and enqueue no job",
+      "steps": ["bash rd bundle exec rspec spec/requests/webhooks_signature_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/requests/webhooks_signature_spec.rb",
+      "trace": ["CON-days-since-002 I-03, I-04", "AS QA-02"]
+    },
+    {
+      "id": "AC-021", "capability": "CAP-003", "category": "functional", "priority": "must",
+      "title": "Every event is processed exactly once, however often Kit sends it",
+      "property": "FOR ALL sequences of signed deliveries drawn from a pool of event ids (repeats within and across deliveries, any order), the system SHALL hold exactly one WebhookEvent per distinct event id and SHALL call each event's handler exactly once",
+      "when": "WHEN generated delivery sequences are posted",
+      "then": "THE SYSTEM SHALL process each distinct event once",
+      "steps": ["bash rd bundle exec rspec spec/jobs/process_delivery_job_spec.rb --tag property"],
+      "verify_by": "property_test", "check": "bash rd bundle exec rspec spec/jobs/process_delivery_job_spec.rb",
+      "trace": ["CON-days-since-002 I-05", "AS QA-03", "PO A-05"]
+    },
+    {
+      "id": "AC-022", "capability": "CAP-003", "category": "performance", "priority": "must",
+      "title": "Kit gets its answer fast, even for a full 100-event delivery",
+      "when": "WHEN 50 signed deliveries of 100 events each are posted",
+      "then": "THE SYSTEM SHALL answer every one with 200, p95 under 1 s and max under 10 s",
+      "steps": ["bash rd bundle exec rspec spec/performance/webhook_latency_spec.rb"],
+      "verify_by": "measurement", "check": "bash rd bundle exec rspec spec/performance/webhook_latency_spec.rb",
+      "trace": ["CON-days-since-002 I-08", "AS QA-01"]
+    },
+    {
+      "id": "AC-023", "capability": "CAP-003", "category": "external_api", "priority": "must", "requires_live": true,
+      "title": "A real Kit delivery reaches the live site and is recorded",
+      "given": "WHILE rails.pprasai.io is deployed and endpoint 6030 is active",
+      "when": "WHEN the webhook_round_trip check creates a canary subscriber through the real Kit API",
+      "then": "THE SYSTEM SHALL record that subscriber's subscriber.created event within 120 s, the check SHALL show pass on the board, and the request log SHALL show the delivery answered 200 in under 1 s",
+      "steps": ["bash script/live_checks.sh round_trip", "Open https://rails.pprasai.io/ and read the webhook_round_trip row"],
+      "verify_by": "live_check", "check": "bash script/live_checks.sh round_trip",
+      "trace": ["SPK-days-since-001", "CON-days-since-003 §1.1", "PO R-04"]
+    },
+    {
+      "id": "AC-024", "capability": "CAP-003", "category": "error_state", "priority": "must",
+      "title": "A disabled or missing Kit webhook endpoint (kit-api-v4) is caught",
+      "given": "WHILE GET /v4/webhook_endpoints shows endpoint 6030 with a status other than active, or does not list it",
+      "when": "WHEN webhook_round_trip runs",
+      "then": "THE SYSTEM SHALL record the check as fail with the endpoint status in the evidence, open one incident, and the board SHALL show the check as failing",
+      "steps": ["bash rd bundle exec rspec spec/canary/checks/webhook_round_trip_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/canary/checks/webhook_round_trip_spec.rb",
+      "trace": ["PO R-04", "CON-days-since-001 §7 kit.webhook_endpoints.list"]
+    },
+    {
+      "id": "AC-025", "capability": "CAP-003", "category": "error_state", "priority": "must",
+      "title": "A signed but malformed or oversized delivery gets a clear error, not a crash",
+      "when": "WHEN a correctly signed body that is not JSON, fails WEBHOOK_DELIVERY, or is over 1 MiB is posted",
+      "then": "THE SYSTEM SHALL answer 400 malformed or 413 too_large, log the X-Kit-Delivery id only, store nothing, and keep answering later valid deliveries with 200",
+      "steps": ["bash rd bundle exec rspec spec/requests/webhooks_signature_spec.rb -e malformed -e too_large"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/requests/webhooks_signature_spec.rb",
+      "trace": ["CON-days-since-002 §2.1"]
+    },
+    {
+      "id": "AC-030", "capability": "CAP-004", "category": "functional", "priority": "must",
+      "title": "Each milestone is tagged exactly once, even when events race",
+      "property": "FOR ALL baselines B and sequences of subscriber.created events (sequential or in two threads) whose count reads cross thresholds in {100, 1000, 1337}, the system SHALL create exactly one Milestone and request the tag endpoint exactly once per threshold m with B < m <= the last count, and none for m <= B",
+      "when": "WHEN generated event sequences are processed",
+      "then": "THE SYSTEM SHALL tag each new milestone once and never tag pre-existing ones",
+      "steps": ["bash rd bundle exec rspec spec/services/milestones/detector_spec.rb --tag property"],
+      "verify_by": "property_test", "check": "bash rd bundle exec rspec spec/services/milestones/detector_spec.rb",
+      "trace": ["CON-days-since-003 §2.4, I-10", "AS QA-04", "PO §7 Duplicate milestone tags = 0"]
+    },
+    {
+      "id": "AC-031", "capability": "CAP-004", "category": "functional", "priority": "must",
+      "title": "The subscriber who takes the list to 100 gets the milestone-reader tag",
+      "given": "WHILE the connection's baseline is 98 and Kit reports a total of 100 after a new subscriber",
+      "when": "WHEN that subscriber's subscriber.created delivery arrives",
+      "then": "THE SYSTEM SHALL tag that subscriber with milestone-reader (creating the tag once if it does not exist) and record the milestone with its time",
+      "steps": ["bash rd bundle exec rspec spec/requests/milestone_flow_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/requests/milestone_flow_spec.rb",
+      "trace": ["PO §4 CAP-004", "CON-days-since-001 §1.1 tag_subscriber"]
+    },
+    {
+      "id": "AC-032", "capability": "CAP-004", "category": "error_state", "priority": "must",
+      "title": "A failed milestone tag on kit-api-v4 (429 or 5xx) becomes a visible incident",
+      "given": "WHILE the tag endpoint answers 429 on every try",
+      "when": "WHEN a milestone is crossed and 10 minutes pass",
+      "then": "THE SYSTEM SHALL retry 3 times, leave the milestone untagged, and milestone_correctness SHALL fail and open one incident naming the threshold",
+      "steps": ["bash rd bundle exec rspec spec/jobs/tag_milestone_job_spec.rb spec/canary/checks/milestone_correctness_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/jobs/tag_milestone_job_spec.rb spec/canary/checks/milestone_correctness_spec.rb",
+      "trace": ["AS §4 consistency", "CON-days-since-001 §2.1 429"]
+    },
+    {
+      "id": "AC-033", "capability": "CAP-004", "category": "external_api", "priority": "should", "requires_live": true,
+      "title": "The real count and tag calls work against Kit",
+      "when": "WHEN the live probe reads the real subscriber total and tags a canary subscriber with milestone-reader",
+      "then": "THE SYSTEM SHALL read an integer total_count, get 201 with tagged_at from the tag call, and print both",
+      "steps": ["bash script/live_checks.sh milestone"],
+      "verify_by": "live_check", "check": "bash script/live_checks.sh milestone",
+      "trace": ["CON-days-since-001 §7"]
+    },
+    {
+      "id": "AC-040", "capability": "CAP-005", "category": "functional", "priority": "must",
+      "title": "Every check in the manifest runs and shows its result",
+      "when": "WHEN bin/rails canary:run_all runs and the board is opened",
+      "then": "THE SYSTEM SHALL show one row per manifest check (6) with pass, fail or error, the time it ran and how long it took, and a check removed from the manifest SHALL disappear from the board after restart",
+      "steps": ["bash rd bin/rails canary:run_all", "Open / and compare rows with config/app_manifest.yml"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §4 CAP-005", "CON-days-since-003 §1.1"]
+    },
+    {
+      "id": "AC-041", "capability": "CAP-005", "category": "error_state", "priority": "must",
+      "title": "A changed Kit response (kit-api-v4 drift) opens one incident with the field diff",
+      "given": "WHILE GET /v4/account returns a body with plan.on_trial renamed",
+      "when": "WHEN contract_drift runs three nights in a row and then sees a normal body",
+      "then": "THE SYSTEM SHALL open exactly one incident whose evidence names the missing path, keep it open through the repeats, and close it as cause pending on the fourth run",
+      "steps": ["bash rd bundle exec rspec spec/canary/checks/contract_drift_spec.rb"],
+      "verify_by": "contract_test", "check": "bash rd bundle exec rspec spec/canary/checks/contract_drift_spec.rb",
+      "trace": ["AS QA-06", "CON-days-since-003 I-05"]
+    },
+    {
+      "id": "AC-042", "capability": "CAP-005", "category": "error_state", "priority": "must",
+      "title": "A broken manifest stops the app from starting and says why",
+      "when": "WHEN config/app_manifest.yml names an unknown check class, misses a schedule, or names an endpoint id not in external_deps",
+      "then": "THE SYSTEM SHALL refuse to boot with an error naming the check id or endpoint, and with a valid manifest every scheduled check SHALL be a Solid Queue recurring task",
+      "steps": ["bash rd bundle exec rspec spec/canary/manifest_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/canary/manifest_spec.rb",
+      "trace": ["AS QA-09", "CON-days-since-003 I-02, I-03"]
+    },
+    {
+      "id": "AC-043", "capability": "CAP-005", "category": "external_api", "priority": "must", "requires_live": true,
+      "title": "On the live site every Must check has run in the last 26 hours",
+      "given": "WHILE rails.pprasai.io has been up for at least one night",
+      "when": "WHEN https://rails.pprasai.io/incidents.json is read",
+      "then": "THE SYSTEM SHALL list every must check with a ran_at less than 26 h old",
+      "steps": ["bash script/live_checks.sh freshness"],
+      "verify_by": "live_check", "check": "bash script/live_checks.sh freshness",
+      "trace": ["PO §7 Must checks running on schedule"]
+    },
+    {
+      "id": "AC-044", "capability": "CAP-005", "category": "error_state", "priority": "must",
+      "title": "Kit rate limiting, an outage or a refusal (kit-api-v4 429, 5xx, timeout, 422) during a check shows, not a pass",
+      "given": "WHILE Kit answers 429 (status only), 503, or times out, or answers 422 to the round trip's subscriber create (fixture subscribers_create.422.json)",
+      "when": "WHEN contract_drift, token_health or webhook_round_trip runs",
+      "then": "THE SYSTEM SHALL record the check as error (or fail, for the 422) with the status, the timeout or Kit's 422 message in the evidence, open one incident, and the board SHALL show the check as error, never as pass and never blank",
+      "steps": ["bash rd bundle exec rspec spec/canary/checks/error_states_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/canary/checks/error_states_spec.rb",
+      "trace": ["CON-days-since-001 §2.1", "CON-days-since-003 §1.1 error"]
+    },
+    {
+      "id": "AC-045", "capability": "CAP-005", "category": "functional", "priority": "should",
+      "title": "The rate budget check reports the busiest minute",
+      "when": "WHEN rate_budget runs after Kit calls were made",
+      "then": "THE SYSTEM SHALL show the peak calls per minute over the last hour in the check's evidence, and fail when it is 300 or more",
+      "steps": ["bash rd bundle exec rspec spec/canary/checks/rate_budget_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/canary/checks/rate_budget_spec.rb",
+      "trace": ["CON-days-since-003 §1.1 rate_budget"]
+    },
+    {
+      "id": "AC-050", "capability": "CAP-006", "category": "functional", "priority": "must",
+      "title": "One incident per failure, closed by recovery, never reopened",
+      "property": "FOR ALL sequences of pass/fail/error results for a check, the system SHALL hold at most one open incident for that check at any time, SHALL open one on each pass-to-failure edge, SHALL close it on the next pass (cause pending if unclassified), and SHALL never reopen a closed incident",
+      "when": "WHEN generated result sequences are recorded",
+      "then": "THE SYSTEM SHALL follow CON-003 §2.1",
+      "steps": ["bash rd bundle exec rspec spec/canary/incident_recorder_spec.rb --tag property"],
+      "verify_by": "property_test", "check": "bash rd bundle exec rspec spec/canary/incident_recorder_spec.rb",
+      "trace": ["CON-days-since-003 §2.1, I-05", "PO §4 CAP-006"]
+    },
+    {
+      "id": "AC-051", "capability": "CAP-006", "category": "functional", "priority": "must",
+      "title": "The owner classifies an incident and the right sign and numbers move",
+      "given": "WHILE a closed incident has cause pending",
+      "when": "WHEN the owner opens /admin, sets the cause to 'ours' and enters 12 human minutes",
+      "then": "THE SYSTEM SHALL show that incident on the timeline with cause 'ours' and 12 minutes, reset the 'we surprised ourselves' sign to days since its close, leave the Kit sign unchanged, and add 12 to this month's human minutes",
+      "steps": ["Create the pending incident (fail then pass a check)", "Open /admin with the dev password and classify it", "Open / and read the timeline row, both signs and the month block"],
+      "verify_by": "evaluator_browser",
+      "trace": ["PO §9 A-03", "CON-days-since-003 §2.1, §2.3"]
+    },
+    {
+      "id": "AC-052", "capability": "CAP-006", "category": "security", "priority": "must",
+      "title": "Only the owner can classify incidents",
+      "when": "WHEN /admin or PATCH /admin/incidents/:id is requested without the password, with a wrong one, or with a cause of 'pending'",
+      "then": "THE SYSTEM SHALL answer 401 without the right password and 422 for a body that fails ADMIN_CLASSIFY, and the incident SHALL be unchanged",
+      "steps": ["bash rd bundle exec rspec spec/requests/admin_incidents_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/requests/admin_incidents_spec.rb",
+      "trace": ["CON-days-since-003 I-07"]
+    },
+    {
+      "id": "AC-053", "capability": "CAP-006", "category": "security", "priority": "must",
+      "title": "No subscriber email or secret is stored, shown or published",
+      "when": "WHEN the schema is inspected, a check fails with an email and a token in the Kit response, and the board and /incidents.json are read",
+      "then": "THE SYSTEM SHALL have no email, payload or raw_body column, SHALL store and show the evidence with the email as x@example.com and the token as <redacted>, and the pages SHALL contain no email address",
+      "steps": ["bash rd bundle exec rspec spec/architecture/privacy_spec.rb"],
+      "verify_by": "e2e_test", "check": "bash rd bundle exec rspec spec/architecture/privacy_spec.rb",
+      "trace": ["AS QA-07", "PO §5, §6"]
+    }
+  ],
+  "status": {}
+}

@@ -1,0 +1,24 @@
+{
+  "evaluator_first_pass_rate": null,
+  "acceptance_must_passing_share": 0.0,
+  "escaped_defects": 0,
+  "stop_gate_escalations": null,
+  "discovery_root_causes": {
+    "external_api_reality": 1
+  },
+  "project": "days-since",
+  "artifacts_tracked": 10,
+  "post_freeze_discovery_rate": 0.0,
+  "review_escape_rate": null,
+  "rework_ratio": 0.8,
+  "time_to_freeze_days_median": 0.0,
+  "evidence_quality_share": 0.545,
+  "assumption_residue": 9,
+  "tag_counts": {
+    "E1": 21,
+    "E2": 9,
+    "E3": 9,
+    "E4": 7,
+    "A": 9
+  }
+}
