@@ -36,7 +36,7 @@ If 2026-12-01 gets tight, cut in this order: Slice 6, then the should items, the
 
 ## Owner decisions
 
-1. **A-01, still open:** which server hosts rails.pprasai.io. The recommended answer is the existing VPS behind its Caddy, with one DNS record added.
+1. **A-01, decided:** the PetCare VPS behind its Caddy. DNS is at Hostinger: you add one A record, `rails`, in hPanel during Slice 0.
 2. **A-02, decided:** the repo is public under PPrasai.
 3. **Decided:** history rewritten so no personal mailbox appears in the files. Test and canary signups use the Yahoo and Hotmail addresses kept in `.env`, and the work Gmail only if there is no other way.
 4. **Decided:** no paid Kit plan. At the end of the trial, a new free account. The swap checklist is in HANDOFF §4.

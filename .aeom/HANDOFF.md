@@ -18,7 +18,7 @@
 - `KIT_TEST_ACCESS_TOKEN` expires about 2026-12-01 14:00 UTC.
 - Endpoint 6030 was still `active` on 2026-11-29.
 
-**Open owner decisions:** only A-01 (which server hosts rails.pprasai.io). A-02, the git history and the Kit plan are decided (§1).
+**Open owner decisions:** none. A-01, A-02, the git history and the Kit plan are all decided (§1). The owner starts `/start-implementation` in a fresh session.
 
 **STEP RULE:** after each step, update this §0, give a percent estimate, and continue. Stop only if a fresh session would help more. Implementation starts only when the owner runs `/start-implementation`.
 
@@ -78,6 +78,9 @@
   - `python script/book_check.py` fails on any missing or stale explanation. It is a fast check in `build.json` and part of every slice's Definition of Done.
   - The implementer writes it and the reviewers check it. Today: 84 generated files, 0 explained. Slice 0 should explain the generated files briefly and start chapters 01–04.
 - **Decisions of 2026-11-29 (evening):**
+  - **A-01 = YES:** rails.pprasai.io runs on the PetCare VPS. DNS for pprasai.io and the VPS are both at **Hostinger**.
+    - Slice 0 deploy, owner steps: in Hostinger hPanel, add an A record `rails` → the VPS IP (the same IP as `petcare`). On the VPS, run `deploy/bootstrap-vps.sh` once and add the Caddy block, as the PetCare README describes.
+    - The implementer prepares the scripts and the exact instructions. It never logs in to Hostinger or the VPS itself.
   - A-02 = YES: the repo is public at https://github.com/PPrasai/days-since (created and `main` pushed 2026-11-29). Since the repo exists, CON-004's GitHub create-issue fixture can now be captured, but creating an issue is public, so ask the owner first.
   - History was rewritten so no personal mailbox appears in file contents. The pre-rewrite branch was deleted.
   - Commit author stays letters.prasai@gmail.com (the owner's GitHub email, fine to expose).
@@ -134,7 +137,7 @@
   4. Create the `milestone-reader` tag again (this happens on first use).
   5. **ACC AC-010 names account 3026017.** It needs a `raise_change_request` to read the id from `GET /v4/account`. Do this at the swap, or in Slice 2.
   6. Log the swap on the timeline as cause "ours" (a planned change), if it causes check failures.
-- A-01: answered in chat 2026-11-29. The open item is which server hosts rails.pprasai.io.
+- A-01: RESOLVED 2026-11-29. rails.pprasai.io runs on the PetCare VPS behind its host Caddy (→ 127.0.0.1:8003).
 
 ## 5. Commits
 
