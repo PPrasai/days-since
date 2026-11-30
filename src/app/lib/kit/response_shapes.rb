@@ -16,24 +16,30 @@ module Kit
     SUBSCRIBERS_LIST = schema_from("subscribers_list")
     SUBSCRIBERS_LIST_TOTAL = schema_from("subscribers_list_total")
     SUBSCRIBERS_CREATE = schema_from("subscribers_create")
+    OAUTH_TOKEN = schema_from("oauth_token")
+    OAUTH_REFRESH = schema_from("oauth_refresh")
+    OAUTH_ERROR = schema_from("oauth_error")
     TAGS_LIST = schema_from("tags_list")
     WEBHOOK_ENDPOINTS_LIST = schema_from("webhook_endpoints_list")
 
     NAMES = {
       ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS", SUBSCRIBERS_LIST => "SUBSCRIBERS_LIST",
       SUBSCRIBERS_LIST_TOTAL => "SUBSCRIBERS_LIST_TOTAL", SUBSCRIBERS_CREATE => "SUBSCRIBERS_CREATE",
-      TAGS_LIST => "TAGS_LIST", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST"
+      TAGS_LIST => "TAGS_LIST", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
+      OAUTH_TOKEN => "OAUTH_TOKEN", OAUTH_REFRESH => "OAUTH_REFRESH", OAUTH_ERROR => "OAUTH_ERROR"
     }.freeze
 
     # Returns the body when it matches; raises Kit::ShapeDrift (with the JSON paths that failed) when not.
-    def self.check!(shape, body, status: nil)
+    # secret: true is for bodies that carry tokens (the OAuth ones). json_schemer's messages can repeat the value
+    # that failed, so for those the error keeps the JSON pointers only.
+    def self.check!(shape, body, status: nil, secret: false)
       errors = shape.validate(body).to_a
       return body if errors.empty?
 
       raise ShapeDrift.new(
         shape: NAMES.fetch(shape),
         paths: errors.flat_map { |e| failing_paths(e) }.uniq,
-        detail: errors.map { |e| e["error"] }.first(3).join("; "),
+        detail: secret ? nil : errors.map { |e| e["error"] }.first(3).join("; "),
         status: status
       )
     end

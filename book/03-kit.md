@@ -43,6 +43,33 @@ Every spec that needs a Kit answer reads it from `fixtures/external/kit/` throug
 
 `Kit::Client` gained `subscriber_total`, `subscribers`, `tags`, `webhook_endpoints` and `create_subscriber`. Each has its own schema in `config/contracts/`, copied from the frozen contract. The four `GET` calls are the ones `contract_drift` compares with the real captures. When a field is missing, the error names the field itself, for example `/account/plan/on_trial`, and never reads a value. New fields from Kit are not drift: a schema is a lower bound. The real list of webhook endpoints was captured before our endpoint existed, so its list fixture is empty. Specs build the list entry from the create fixture, which holds endpoint 6030.
 
+## OAuth: how the app gets its tokens (Slice 2)
+
+Kit's API takes a Bearer access token. We get one with the OAuth authorization code flow [E1: `fixtures/external/kit/oauth_token.json`].
+
+1. The owner opens `/auth/kit` (behind the admin password). We make a random **state**, keep it in the session, and redirect the browser to `https://app.kit.com/oauth/authorize` with our client id, `response_type=code`, the redirect URI and the state. This is a browser address, never a request we send, so only `app/lib/kit/` names it.
+2. The owner approves on Kit's page. Kit sends the browser back to `/auth/kit/callback?code=...&state=...`.
+3. We check the state first (see [02-rails](02-rails.md)), then send `POST https://api.kit.com/v4/oauth/token` with a JSON body: `client_id`, `client_secret`, `grant_type=authorization_code`, `code` and `redirect_uri`. No Authorization header.
+4. The answer holds `access_token`, `refresh_token`, `expires_in` and `created_at`. We call `GET /v4/account` and the subscriber total with the new token, and only then store the row.
+
+The **access token lasts about 48 hours**: `expires_in` was 172799 in one capture and 172800 in another [E1, DIS-001], and Kit's documentation shows 7200 [E2]. So the expiry is always `now + expires_in` from the answer, never a number in our code.
+
+### Refreshing
+
+When fewer than **24 hours** are left, we send the same URL with `grant_type=refresh_token` and the refresh token [E1: `oauth_token.refresh.json`]. Kit answers with a new access token and a new refresh token. The rule is strict: exactly 24 hours left is not refreshed, 23 hours 59 minutes is.
+
+### The reuse probe
+
+Kit rotates the refresh token, so the old one should be dead. We do not guess: right after a refresh we send the spent token once more [E1: `oauth_token.refresh_reused.json`]. If Kit answers 200 it accepted the reuse, and we store that answer's pair because it is the newest. If it answers `invalid_grant` it refused. The result is kept in `refresh_reuse_accepted` (true, false, or empty when not tested) and shown on `/admin`.
+
+### invalid_grant
+
+A 400 on the token URL with `"error": "invalid_grant"` [E1: `oauth_token.invalid_grant.json`] means the code or the refresh token is no longer good: used twice, expired or revoked. For a code, the callback shows "Kit said no". For a refresh, the connection is marked `lost`, the status is committed, and nothing more is sent to Kit until the owner connects again. Any other 400 is a plain error with no body text in it, so a Kit message can never carry a token into our logs.
+
+### One refresh at a time
+
+Two callers (two checks, a job and a page) can find the token due at the same moment. Spending the refresh token twice would kill the connection. `Kit::TokenManager` reads the row again inside a database transaction in its own small SQLite file, so the caller that waited for the lock sees the fresh pair and sends nothing. The spec runs two threads against a stubbed Kit 10 times in a row, and every round makes exactly one refresh and one probe. The same spec shows a naive version without the lock makes more than two token posts. Both the refresh and the probe run in their own thread, so a timeout that interrupts the caller (the checks have one) cannot lose the new pair Kit has just issued. One rare case is left alone: a manual `refresh!` that runs between another caller's refresh and its probe can have its pair overwritten by that probe's pair. It needs two refreshes at the same moment and the next refresh simply works from the stored pair.
+
 ## Rate limits [E2]
 
 120 requests a minute per API key and 600 a minute per OAuth token. The app makes far fewer than 100 calls a day. No rate-limit headers were seen on 2xx responses [E1].

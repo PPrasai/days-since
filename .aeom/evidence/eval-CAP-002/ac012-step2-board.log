@@ -1,0 +1,11 @@
+Run options: include {full_description: /connection\ lost/}
+
+The public board
+  the Kit connection (AC-010, AC-012 board phrases; the connection lost example name feeds AC-012's -e)
+    shows Kit not connected, and one plain sentence about the checks, when there is no connection
+    shows Kit connection lost in the token_health row instead of its status when the connection is lost
+    shows neither phrase when the connection is active
+
+Finished in 1.4 seconds (files took 25.4 seconds to load)
+3 examples, 0 failures
+

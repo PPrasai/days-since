@@ -4,6 +4,7 @@
 #   PUBLIC_BASE_URL=http://localhost:3000 bash script/live_checks.sh site   # against the local dev server
 #   bash script/live_checks.sh freshness    # every must-priority check ran within 26 h (reads $base/incidents.json)
 #   bash script/live_checks.sh round_trip   # webhook_round_trip passed within 26 h (reads $base/incidents.json)
+#   LIVE_REFRESH_OK=1 bash script/live_checks.sh refresh      # AC-014: one REAL refresh of the dev Kit token, then GET /v4/account (spends the token: owner only)
 #   bash script/live_checks.sh              # runs all of them; ends non-zero while any is "not built yet"
 # Subcommands whose slice has not landed print "not built yet" and exit 1, so a green run means every check is real.
 set -uo pipefail
@@ -92,7 +93,48 @@ round_trip() {
   echo "round_trip: the 'answered 200 in under 1 s' clause of AC-023 is read by the owner in the request log"
 }
 
-refresh()    { not_built refresh; }
+# Reads the key=value lines of kit:refresh_now on stdin. Prints "ok" when the refresh looks right, else the reason.
+REFRESH_STATE='
+import sys
+values = dict(line.strip().split("=", 1) for line in sys.stdin if "=" in line)
+try:
+    hours = float(values["hours_left"])
+    status = values["account_status"]
+    reuse = values["refresh_reuse_accepted"]
+except (KeyError, ValueError):
+    print("the output of kit:refresh_now is missing hours_left, account_status or refresh_reuse_accepted")
+    sys.exit(0)
+if not 47 <= hours <= 49:
+    print("expires_at is " + str(hours) + " hours ahead, expected 47 to 49")
+elif status != "200":
+    print("GET /v4/account answered " + status + ", expected 200")
+elif reuse not in ("true", "false"):
+    print("refresh_reuse_accepted is " + reuse + ", expected true or false")
+else:
+    print("ok")
+'
+
+# AC-014: one real refresh of the stored Kit token, then one real GET /v4/account. It SPENDS AND ROTATES the real
+# refresh token and runs the reuse probe, so run it by hand and only when the owner agrees (decision D-2). It uses
+# the development connection (kit:connect_from_env makes it) through ./rd, and prints no token.
+refresh() {
+  local root out state
+  # A bare run (build.json#checks.live, build_gate --stage done) runs every check, so this one refuses unless the
+  # owner opts in on purpose. Nothing is sent and ./rd is not called before this test.
+  if [ "${LIVE_REFRESH_OK:-}" != "1" ]; then
+    echo "refresh: needs the owner's go (D-2): it spends the real refresh token. Run LIVE_REFRESH_OK=1 bash script/live_checks.sh refresh" >&2
+    return 1
+  fi
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  echo "refresh: running kit:refresh_now (this spends the real refresh token)"
+  out=$(cd "$root" && bash rd bin/rails kit:refresh_now) || { echo "refresh: kit:refresh_now failed" >&2; echo "$out" | grep -v -i 'token' >&2; return 1; }
+  state=$(py -c "$REFRESH_STATE" <<<"$out") || { echo "refresh: could not read the output" >&2; return 1; }
+  if [ "$state" != "ok" ]; then
+    echo "refresh: $state" >&2
+    return 1
+  fi
+  echo "refresh: OK ($(grep -E '^(hours_left|account_status|refresh_reuse_accepted)=' <<<"$out" | paste -sd' '))"
+}
 milestone()  { not_built milestone; }
 
 all="site refresh round_trip milestone freshness"

@@ -13,6 +13,12 @@ default: &default
   # another writer.
   default_transaction_mode: immediate
 
+# The kit database: a waiting refresher must not give up before two Kit calls of 15 s each have finished.
+kit: &kit
+  <<: *default
+  timeout: 45000
+  migrations_paths: db/kit_migrate
+
 # Development has a queue database too, so Solid Queue can run inside Puma (SPEC section 5.4).
 # It is a separate file because Solid Queue writes to it all the time.
 development:
@@ -23,15 +29,24 @@ development:
     <<: *default
     database: storage/development_queue.sqlite3
     migrations_paths: db/queue_migrate
+  # The Kit connection (access and refresh token) has its own file, so a token refresh can hold the write lock
+  # across the Kit call without ever making a webhook insert wait (sprint CAP-002, resolution 17).
+  kit:
+    <<: *kit
+    database: storage/development_kit.sqlite3
 
 # Warning: The database defined as "test" will be erased and
 # re-generated from your development database when you run "rake".
 # Do not set this db to the same as development or production.
 test:
-  <<: *default
-  # TEST_DATABASE lets ./rd keep the test file in the container's /tmp, so a spec run never fights
-  # another process (the post-edit hook, or ds-dev) over one file on the mounted folder.
-  database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3") %>
+  primary:
+    <<: *default
+    # TEST_DATABASE lets ./rd keep the test file in the container's /tmp, so a spec run never fights
+    # another process (the post-edit hook, or ds-dev) over one file on the mounted folder.
+    database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3") %>
+  kit:
+    <<: *kit
+    database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3").sub(/\.sqlite3\z/, "_kit.sqlite3") %>
 
 # Store production database in the storage/ directory, which by default
 # is mounted as a persistent Docker volume (named days-since-storage in deploy/compose.yaml).
@@ -51,3 +66,6 @@ production:
     <<: *default
     database: storage/production_cable.sqlite3
     migrations_paths: db/cable_migrate
+  kit:
+    <<: *kit
+    database: storage/production_kit.sqlite3

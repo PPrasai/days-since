@@ -653,104 +653,40 @@ A template for a web app manifest, which lets a site be installed like an app. O
 A starter service worker for installable web apps. It is not used, because the manifest is switched off.
 
 ### src/app/views/admin/incidents/index.html.erb
-<!-- sha: 428507e375db -->
+<!-- sha: c852dd587b83 -->
 
 The `/admin` page. For each incident, newest first, it shows the title, the check, the state, the cause, the human minutes and the note, and a small form to classify it. It does not show the evidence, which keeps the page free of Kit data. ERB is HTML with Ruby inside `<% %>` (run) and `<%= %>` (run and print). See [views](../02-rails.md).
 
 ```erb
 <% content_for :title, "Incidents" %>
-```
-
-`content_for :title` sets the page title for the layout to print.
-
-```erb
 <main class="admin">
+  <%= render "admin/kit_connection", connection: @connection %>
   <h1>Incidents</h1>
-```
-
-The page frame and the heading.
-
-```erb
   <% if @incidents.empty? %>
     <p>No incidents yet.</p>
   <% end %>
-```
-
-When there are no incidents, a plain sentence. `<% if ... %>` prints nothing itself.
-
-```erb
   <% @incidents.each do |incident| %>
-```
-
-One loop over the incidents the controller loaded (`@incidents`). Everything inside is printed once per incident.
-
-```erb
     <article class="incident">
       <h2><%= incident.title %></h2>
-```
-
-The incident's title in a heading. `<%= ... %>` also escapes HTML, so text cannot become markup.
-
-```erb
       <p>
         <%= incident.check_id %>, <%= incident.state %>,
         cause: <%= incident.cause || "none yet" %>,
         human minutes: <%= incident.human_minutes || "not set" %>
       </p>
-```
-
-A paragraph of facts: the check id, the state (`open` or `closed`), the cause (`none yet` when empty) and the human minutes (`not set` when empty). `a || "text"` gives the default.
-
-```erb
       <p><%= incident.note %></p>
-```
-
-The note.
-
-```erb
       <%= form_with url: admin_incident_path(incident), method: :patch, local: true do |form| %>
-```
-
-`form_with` builds a form that sends `PATCH` to the incident's path. Rails adds the hidden CSRF token itself, which the admin controller checks.
-
-```erb
         <%= form.label :cause, "Cause", for: "cause_#{incident.id}" %>
         <%= form.select :cause, Incident::CAUSES - [ "pending" ], { selected: (incident.cause unless incident.cause == "pending"), include_blank: "Choose a cause" }, id: "cause_#{incident.id}" %>
-```
-
-A label and a dropdown of the three causes (`pending` is removed, because only the app sets it). It starts on a blank "Choose a cause" option unless the incident already has a real cause, so one click on Save cannot classify an incident by accident (a blank cause is a 422). The `id` is unique per incident so the label points at the right field.
-
-```erb
         <%= form.label :human_minutes, "Human minutes", for: "minutes_#{incident.id}" %>
         <%= form.number_field :human_minutes, value: incident.human_minutes, min: 0, max: 10_000, id: "minutes_#{incident.id}" %>
-```
-
-A label and a number field for the human minutes, between 0 and 10,000 as the schema says.
-
-```erb
         <%= form.submit "Save" %>
-```
-
-The save button.
-
-```erb
       <% end %>
-```
-
-`<% end %>` closes the form block.
-
-```erb
     </article>
   <% end %>
-```
-
-`<% end %>` closes the loop.
-
-```erb
 </main>
 ```
 
-The closing tag of the page frame.
+Sets the page title, renders the Kit connection panel with `@connection`, then lists the incidents as before.
 
 ### src/app/views/layouts/board.html.erb
 <!-- sha: cc08d77729f8 -->
@@ -797,4 +733,92 @@ The one stylesheet. There is no `csrf_meta_tags` (it writes the session and sets
 ```
 
 `<%= yield %>` is where `board/show.html.erb` goes: the header, the main part and the footer, as direct children of the body.
+
+### src/app/views/admin/_kit_connection.html.erb
+<!-- sha: 873973791905 -->
+
+The panel at the top of `/admin`. It shows one of three states and never a token. `@connection` is set by `Admin::IncidentsController#index`.
+
+```erb
+<%# The Kit connection panel at the top of /admin. It shows facts about the connection, never a token. %>
+<section class="kit-connection">
+  <h2>Kit connection</h2>
+  <% if connection.nil? %>
+    <p>Not connected to Kit</p>
+    <p><a href="<%= auth_kit_path %>">Connect to Kit</a></p>
+  <% elsif connection.lost? %>
+    <p>Kit connection lost</p>
+    <p><a href="<%= auth_kit_path %>">Connect to Kit again</a></p>
+  <% else %>
+    <p>Connected to Kit account <%= connection.kit_account_id %></p>
+    <p>Access token valid until <%= connection.expires_at.utc.strftime("%-d %b %Y %H:%M") %> UTC</p>
+    <p>Refresh token reuse: <%= { true => "accepted", false => "refused" }.fetch(connection.refresh_reuse_accepted, "not tested yet") %></p>
+  <% end %>
+</section>
+```
+
+A section with three branches: no row gives "Not connected to Kit" and a link to `/auth/kit`; a lost row gives "Kit connection lost" and a link to connect again; an active row gives the account number, the expiry as a UTC time and the reuse flag in words (accepted, refused, not tested yet). Only these four facts are printed.
+
+### src/app/views/auth/kit/expired.html.erb
+<!-- sha: cd2cfcd9e2a6 -->
+
+The page for a callback whose state did not match. It says the link expired and links back to `/auth/kit`. It is the same page for every kind of bad state, so it tells an attacker nothing.
+
+```erb
+<% content_for :title, "Sign-in link expired" %>
+<main class="admin">
+  <h1>This sign-in link expired. Start again.</h1>
+  <p>The link you came back through is used up or was never started here. Nothing was connected.</p>
+  <p><a href="<%= auth_kit_path %>">Start again</a></p>
+</main>
+```
+
+`content_for :title` sets the page title the layout prints. The lines below are the plain text of the page and a link to start again.
+
+### src/app/views/auth/kit/not_configured.html.erb
+<!-- sha: 9a273dec8ce1 -->
+
+Shown (HTTP 503) when `KIT_CLIENT_ID` or `KIT_REDIRECT_URI` is blank, so `/auth/kit` has nothing to redirect to.
+
+```erb
+<% content_for :title, "Kit sign-in is not configured" %>
+<main class="admin">
+  <h1>Kit sign-in is not configured here</h1>
+  <p>Set KIT_CLIENT_ID and KIT_REDIRECT_URI, then try again.</p>
+</main>
+```
+
+`content_for :title` sets the page title the layout prints. The lines below are the plain text of the page and a link to start again.
+
+### src/app/views/auth/kit/refused.html.erb
+<!-- sha: d428785aeadd -->
+
+Shown (HTTP 422) when Kit answers `invalid_grant` for the code: the code was used, expired or belongs to another client.
+
+```erb
+<% content_for :title, "Kit said no" %>
+<main class="admin">
+  <h1>Kit said no</h1>
+  <p>Kit did not approve the connection, or the approval was not valid any more. Nothing was connected.</p>
+  <p><a href="<%= auth_kit_path %>">Start again</a></p>
+</main>
+```
+
+`content_for :title` sets the page title the layout prints. The lines below are the plain text of the page and a link to start again.
+
+### src/app/views/auth/kit/unavailable.html.erb
+<!-- sha: 5f6ce8abbea3 -->
+
+Shown (HTTP 502 or 503) when Kit times out, answers 5xx, or the connect calls fail. Nothing is stored, so trying again is safe.
+
+```erb
+<% content_for :title, "Kit is not answering" %>
+<main class="admin">
+  <h1>Kit is not answering right now</h1>
+  <p>The connection was not stored. Wait a minute and try again.</p>
+  <p><a href="<%= auth_kit_path %>">Try again</a></p>
+</main>
+```
+
+`content_for :title` sets the page title the layout prints. The lines below are the plain text of the page and a link to start again.
 

@@ -1302,7 +1302,7 @@ end
 The `end`s close the module and the namespace.
 
 ### src/app/services/canary/kit_access.rb
-<!-- sha: 3ee7b684a200 -->
+<!-- sha: 16fce92029f9 -->
 
 The one place the checks get a Kit client and the connection state. Slice 4 Part A runs before Slice 2 stores a Kit connection, so there is nothing to build a client from yet. Slice 2 changes only this file.
 
@@ -1313,47 +1313,39 @@ module Canary
 `module Canary` opens the namespace for everything the canary does.
 
 ```ruby
-  # The one place the checks get a Kit client and the connection state (sprint review, resolution 3).
-  # Part A of Slice 4 runs before Slice 2 has stored a Kit connection, so there is nothing to build a client from:
-  # .client raises Kit::NotConnected and .connection_state answers nil. A check that needs Kit then records
-  # status error with "not connected". Slice 2 changes only this file:
-  #
-  #   client           -> Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
-  #   connection_state -> { status:, expires_at:, refresh_reuse_accepted:, baseline_total: } from KitConnection
-  #
-  # Specs hand a client to a check by keyword, or stub these two methods when the check is built by RunCheckJob.
-```
-
-A comment block. A check that needs Kit records status `error` with "not connected". When Slice 2 lands, `client` will build a real `Kit::Client` and `connection_state` will read the stored connection. Specs either pass a client in by keyword or stub these two methods.
-
-```ruby
+  # The one place the checks get a Kit client and the connection state (sprint review, resolution 3). Specs hand a
+  # client to a check by keyword, or stub these two methods when the check is built by RunCheckJob.
   module KitAccess
 ```
 
-`module KitAccess` is a module used as a bag of functions. Nobody makes an instance of it.
+The one place checks get a Kit client and the connection state. Slice 2 filled in both methods; before it they raised and answered `nil`.
 
 ```ruby
+    # A client holding a fresh access token. Kit::TokenManager refreshes first when fewer than 24 hours are left, and
+    # raises Kit::NotConnected or Kit::ConnectionLost when there is nothing to refresh.
     def self.client
-      raise Kit::NotConnected, "no Kit connection has been stored yet"
+      Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
     end
 ```
 
-`def self.client` defines a method on the module itself, called as `Canary::KitAccess.client`. For now it raises `Kit::NotConnected` with a plain message. A check never gets a client it cannot use.
+A client built from `Kit::TokenManager.fresh_token`, which refreshes first when fewer than 24 hours are left and raises `NotConnected` or `ConnectionLost` with no Kit call when there is nothing to use.
 
 ```ruby
+    # What the board and the checks may know about the connection: four facts, never a token. nil when there is none.
     def self.connection_state
-      nil
+      connection = KitConnection.current
+      return nil unless connection
+
+      {
+        status: connection.status, expires_at: connection.expires_at,
+        refresh_reuse_accepted: connection.refresh_reuse_accepted, baseline_total: connection.baseline_total
+      }
     end
-```
-
-`connection_state` answers `nil`, which means "no connection stored".
-
-```ruby
   end
 end
 ```
 
-The `end`s close the method, the module and the namespace.
+Four facts from the current row (status, expiry, reuse flag, baseline) or `nil`. Never a token.
 
 ### src/app/services/canary/manifest.rb
 <!-- sha: 49f708b4bd57 -->
@@ -2108,4 +2100,328 @@ end
 ```
 
 The guard. A `nil` cause is fine (an open incident not yet classified). A known cause is fine. Anything else raises `UnknownCause`. A trailing `!` in a Ruby method name is a convention for "this one is strict".
+
+### src/app/models/kit_connection.rb
+<!-- sha: 79f582753586 -->
+
+One row: the single Kit account the owner connected. It holds the two tokens (encrypted in the file), when the access token expires, whether the connection is `active` or `lost`, the result of the refresh reuse probe, and the subscriber total seen at connect time (the milestone baseline). `Kit::TokenManager` is the only code that changes it. See [encryption at rest](../02-rails.md).
+
+```ruby
+# The stored Kit connection (AS section 4, CON-days-since-001 section 1.2). Both tokens are encrypted at rest with
+# Active Record encryption (I-08): non-deterministic, and plain text in the column is an error. A model never calls a
+# service, so the refreshing lives in the token manager service, which only reads and writes this class.
+class KitConnection < KitRecord
+  STATUSES = %w[active lost].freeze
+```
+
+The class, stored in the `kit_connections` table of the kit database. It inherits from `KitRecord`, so it reads and writes the kit file. The constant `STATUSES` lists the two allowed states.
+
+```ruby
+  encrypts :access_token, :refresh_token
+
+  # Keeps both tokens out of #inspect and out of the logged attributes, besides the :token filter.
+  self.filter_attributes += [ :access_token, :refresh_token ]
+```
+
+`encrypts` makes Active Record encrypt both columns before writing and decrypt after reading, so the SQLite file never holds a token in plain text. They are not deterministic (the same token encrypts differently every time), so they cannot be searched. `filter_attributes` hides them from `inspect` and from logs.
+
+```ruby
+  validates :status, inclusion: { in: STATUSES }
+  validates :kit_account_id, presence: true, uniqueness: true
+  validates :expires_at, presence: true
+  validates :baseline_total, presence: true, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+```
+
+The validations: the status must be one of the two words, an account id must exist and be unique (one row per Kit account), the expiry must exist, and the baseline must be a number that is zero or more.
+
+```ruby
+  # The connection the app uses: the active row, else the row touched last (so /admin can say "lost"), else nil.
+  def self.current
+    find_by(status: "active") || order(updated_at: :desc, id: :desc).first
+  end
+```
+
+`current` is the connection the app uses: the active row if there is one, else the most recently touched row (so the panel can say "lost"), else `nil`.
+
+```ruby
+  def lost? = status == "lost"
+end
+```
+
+A small question method so views and services do not compare strings.
+
+### src/app/models/kit_record.rb
+<!-- sha: 6fa8be22c5ea -->
+
+The base class for every table in the separate `kit` database. It is abstract, so it has no table of its own, and `connects_to` points it and its children at `storage/*_kit.sqlite3`. The Kit connection lives in its own file so a token refresh, which holds the write lock while it waits for Kit, can never block a webhook insert in the main file. See [multiple databases](../02-rails.md).
+
+```ruby
+# Base class for the tables that live in the kit database file (storage/<env>_kit.sqlite3). Today that is only
+# KitConnection. A separate file means a token refresh can hold SQLite's one write lock while it waits for Kit,
+# and nothing else (webhook inserts, the queue, incidents) ever waits for it.
+class KitRecord < ApplicationRecord
+  self.abstract_class = true
+
+  connects_to database: { writing: :kit, reading: :kit }
+end
+```
+
+`self.abstract_class = true` says no table backs this class. `connects_to database: { writing: :kit, reading: :kit }` sends every query from it and its subclasses to the `kit` entry in `config/database.yml`.
+
+### src/app/services/kit/token_manager.rb
+<!-- sha: 22cbb90e1e90 -->
+
+The one owner of the stored Kit tokens (AS section 3, CON-001 section 1.2). It hands out a fresh access token, refreshes it when fewer than 24 hours are left, stores the connection the owner approves, and marks the connection lost on `invalid_grant`. Only one refresh can run at a time, even with two callers; see [single flight](../03-kit.md). It opens no incident: the token health check reads the outcome.
+
+```ruby
+module Kit
+```
+
+The `Kit` namespace. The header comment says how the single flight works: the refresh runs in one transaction in the small kit database file and the row is read again inside it.
+
+```ruby
+  # The one owner of the stored Kit tokens (AS section 3, CON-001 section 1.2). It hands out a fresh access token,
+  # refreshes it when fewer than 24 hours are left, stores the connection the owner approves, and marks the connection
+  # lost when Kit says invalid_grant. It never opens an incident: token_health (Slice 4 Part B) reads the outcome.
+  #
+  # Single flight: a refresh runs inside one database transaction in the kit database file, and the row is read again
+  # inside it, so two callers can never both spend the same refresh token. The second caller waits for the write
+  # lock, sees a fresh row, and returns it without a Kit call. Only this small file is locked, never the main one.
+  # Never call fresh_token or refresh! inside a KitRecord.transaction: the detached thread uses its own connection and
+  # would wait for a write lock that its own caller holds.
+  class TokenManager
+    REFRESH_WINDOW = 24.hours # SPEC section 5.3; exactly 24 hours left is not refreshed
+```
+
+`REFRESH_WINDOW` is 24 hours. A token with exactly 24 hours left is not refreshed (the test is strictly less than).
+
+```ruby
+    class << self
+```
+
+`class << self` opens the class methods, so callers write `Kit::TokenManager.fresh_token` and no object is ever built.
+
+```ruby
+      # The access token of the current connection, refreshed first when it is due. Raises NotConnected or
+      # ConnectionLost (no Kit call) when there is nothing usable, and a typed Kit::Error when the refresh fails.
+      def fresh_token
+        connection = usable_connection
+        return connection.access_token unless due?(connection)
+
+        refresh_cycle(force: false).access_token
+      end
+```
+
+`fresh_token` is what every Kit call uses. It finds the usable connection (raising `NotConnected` or `ConnectionLost` with no Kit call if there is none), returns its access token if 24 hours or more remain, and otherwise runs a refresh cycle first.
+
+```ruby
+      # The same refresh, whether or not it is due. Returns the connection.
+      def refresh!
+        usable_connection
+        refresh_cycle(force: true)
+      end
+```
+
+`refresh!` is the same cycle without the 24-hour test, used by the rake task. It still refuses a missing or lost connection first.
+
+```ruby
+      # The callback: swap the code for tokens, read the account id and the subscriber total with the new access
+      # token, then store. Nothing is stored unless all three Kit calls worked.
+      def connect!(code:)
+        store_new_connection(oauth.exchange_code(code: code))
+      end
+```
+
+`connect!` is the OAuth callback. It swaps the code for a token pair and hands the pair to `store_new_connection`, which reads the account and the total before anything is saved.
+
+```ruby
+      # The rake task for development: build the connection from the .env tokens. The account id and the total are
+      # read first with the .env access token, while it is still valid, so a failure there costs nothing. Only then is
+      # the refresh token spent (and probed), and the pair is stored with what was already read: nothing after the
+      # spend can fail for a Kit reason. Returns [connection, created]; when a connection already exists nothing is
+      # sent to Kit and nothing changes.
+      def connect_from_env!(refresh_token:, access_token:)
+        existing = KitConnection.current
+        return [ existing, false ] if existing
+
+        account_id, total = read_account(access_token)
+        body = oauth.refresh(refresh_token: refresh_token)
+        probed, reuse = probe_outcome(refresh_token)
+        [ save_connection(account_id, probed || body, total, reuse), true ]
+      end
+```
+
+`connect_from_env!` is for development. If a row exists it returns it with `false` and sends nothing. Otherwise it first reads the account id and total with the `.env` access token (`read_account`), while that token is still valid. Only if both reads work does it spend the refresh token, run the probe and save, using the account id and total already in hand. So the refresh token is never spent and then lost to a failed read. The probe's pair is preferred when Kit accepted the reuse because it is the newest.
+
+```ruby
+      private
+```
+
+Everything below is internal.
+
+```ruby
+      def oauth = Kit::OAuth.new
+```
+
+A fresh OAuth object for each call, so no state is shared between threads.
+
+```ruby
+      def usable_connection
+        connection = KitConnection.current
+        raise NotConnected, "no Kit connection has been stored yet" unless connection
+        raise ConnectionLost, "the Kit connection is lost, connect again at /auth/kit" if connection.lost?
+
+        connection
+      end
+```
+
+Reads the current row and raises `NotConnected` when there is none or `ConnectionLost` when it is marked lost, with no Kit call either way.
+
+```ruby
+      def due?(connection)
+        connection.expires_at - Time.current < REFRESH_WINDOW
+      end
+```
+
+True when strictly fewer than 24 hours remain. Exactly 24 hours is not due.
+
+```ruby
+      # Step A, then step B. Step A is where Kit rotates the refresh token, so from "the request is sent" to "the new
+      # pair is committed" it must finish whatever happens to the caller: it runs in its own thread (detached).
+      # RunCheckJob wraps a check in Timeout.timeout, which raises into the calling thread; that interrupts the wait
+      # for the thread, never the thread itself, and the pair is still stored. (A mask on the caller with
+      # Thread.handle_interrupt does not work: Rails turns async exceptions back on around every SQL call.)
+      def refresh_cycle(force:)
+        connection, spent, lost = detached { refresh_step(force: force) }
+        raise lost if lost
+
+        spent ? detached { probe(connection.id, spent) } : connection
+      end
+```
+
+Step A runs in a separate thread (`detached`), because the moment Kit has the request it rotates the refresh token, and a timeout in the caller must not throw the new pair away. When Step A reports `invalid_grant` the error is raised here, after the row has been committed as lost. Otherwise Step B, the probe, runs in the caller.
+
+```ruby
+      # Inside one transaction in the kit file: read the row again, decide, send the refresh, store the new pair.
+      # Returns [connection, spent refresh token or nil when nothing was sent, InvalidGrant or nil].
+      def refresh_step(force:)
+        spent = lost = nil
+        connection = KitRecord.transaction do
+          current = usable_connection # read again inside the lock
+          next current unless force || due?(current)
+
+          spent = current.refresh_token
+          begin
+            store(current, oauth.refresh(refresh_token: spent))
+          rescue InvalidGrant => e
+            current.update!(status: "lost") # committed when this block returns, before the error is raised
+            lost = e
+          end
+          current
+        end
+        [ connection, spent, lost ]
+      end
+```
+
+Step A. One transaction in the kit file: read the row again (so a second caller that waited for the lock sees the fresh pair and sends nothing), decide, send the refresh and store the new pair. On `invalid_grant` it marks the row lost and returns the error instead of raising, so the status is committed first. It answers the connection, the spent token (or `nil` if nothing was sent) and the error.
+
+```ruby
+      # Step B: send the spent refresh token once more (CON-001 section 1.2, DIS-001) and record what Kit says. It runs
+      # detached like step A, so a Timeout between Kit's 200 and the commit cannot lose the probe's pair. A timeout
+      # before the 200 only interrupts the wait: the thread ends on its own and step A's pair stays stored.
+      def probe(connection_id, spent)
+        KitRecord.transaction do
+          connection = KitConnection.find(connection_id)
+          body, reuse = probe_outcome(spent)
+          if body
+            store(connection, body, refresh_reuse_accepted: true)
+          elsif reuse == false
+            connection.update!(refresh_reuse_accepted: false)
+          end
+          connection
+        end
+      end
+```
+
+Step B. Sends the spent token once more and records what Kit does: a 200 means reuse is accepted (and that answer's pair is stored, being newest); `invalid_grant` means refused; anything else is left as not tested. A failure here rolls back only this step, and Step A's pair stays stored.
+
+```ruby
+      # [body, flag]: a 200 gives [body, true], invalid_grant gives [nil, false], anything else is "not observed"
+      # [nil, nil], logged by class name only.
+      def probe_outcome(spent)
+        [ oauth.refresh_again(refresh_token: spent), true ]
+      rescue InvalidGrant
+        [ nil, false ]
+      rescue Error => e
+        Rails.logger.warn("kit refresh reuse probe not observed: #{e.class.name}")
+        [ nil, nil ]
+      end
+```
+
+Turns the probe's result into a pair of the body and the flag. Errors other than `invalid_grant` are logged by class name only, so no body text reaches the log.
+
+```ruby
+      # Both tokens in the same UPDATE; expires_at is now plus what Kit said, never a constant.
+      def store(connection, body, **extra)
+        connection.update!(
+          access_token: body["access_token"], refresh_token: body["refresh_token"],
+          expires_at: Time.current + body["expires_in"].seconds, **extra
+        )
+      end
+```
+
+Writes both tokens and the expiry in one `update!`. The expiry is now plus Kit's own `expires_in`, never a constant.
+
+```ruby
+      def store_new_connection(body, reuse: nil)
+        account_id, total = read_account(body["access_token"])
+        save_connection(account_id, body, total, reuse)
+      end
+```
+
+Builds a client with the new access token, reads the account id and the subscriber total, and only then saves, so a failure on either call stores nothing.
+
+```ruby
+      # The account id and the subscriber total, read with the given access token.
+      def read_account(access_token)
+        client = Kit::Client.new(access_token: access_token)
+        [ client.account.dig("account", "id"), client.subscriber_total ]
+      end
+```
+
+Builds a client with the given access token and returns the account id (`account.id`) and the subscriber total.
+
+```ruby
+      # Same account: the row is updated and keeps its baseline. A new account gets its own row, and every other row
+      # is marked lost in the same transaction, so there is only ever one active connection.
+      def save_connection(account_id, body, total, reuse)
+        KitRecord.transaction do
+          connection = KitConnection.find_or_initialize_by(kit_account_id: account_id)
+          connection.baseline_total = total if connection.new_record?
+          connection.status = "active"
+          connection.refresh_reuse_accepted = reuse unless reuse.nil?
+          store(connection, body)
+          KitConnection.where.not(id: connection.id).where(status: "active").update_all(status: "lost")
+          connection
+        end
+      end
+```
+
+Finds the row for this account or starts one. The baseline is set only for a new row, so reconnecting the same account keeps it. Any other active row is marked lost, so there is one active connection.
+
+```ruby
+      # Runs the block in a new thread and waits for its value. An error inside it is raised here, as if it had run
+      # in this thread.
+      def detached
+        Thread.new do
+          Thread.current.report_on_exception = false
+          Rails.application.executor.wrap { yield }
+        end.value
+      end
+    end
+  end
+end
+```
+
+Runs the block in a new thread and returns its value, raising any error in the caller. The thread runs inside the Rails executor so it has its own database connection.
 

@@ -118,6 +118,37 @@ The page and the JSON show only the status of the Kit connection (not connected,
 
 `script/live_checks.sh freshness` reads `/incidents.json` and fails when a must-check never ran or is older than 26 hours. `round_trip` fails unless `webhook_round_trip` passed in the last 26 hours. `refresh` and `milestone` stay "not built yet" until Part B.
 
+## Connecting to Kit and keeping the token fresh (Slice 2)
+
+```
+Connect (owner, once)
+  /auth/kit  --admin password-->  AuthKit#authorize
+     make state, keep in session ---> redirect to app.kit.com/oauth/authorize
+  owner approves on Kit
+  Kit ---> /auth/kit/callback?code&state  (no password, state is the guard)
+     1. session.delete(state), secure_compare   (wrong: "expired" page, no Kit call)
+     2. TokenManager.connect!(code)
+          POST /v4/oauth/token          -> token pair
+          GET  /v4/account              -> account id
+          GET  /v4/subscribers (total)  -> baseline
+          save row (tokens encrypted)   -> redirect /admin
+```
+
+```
+Refresh (any caller of TokenManager.fresh_token)
+  row not due (24 h or more left)? ---> return the access token, no Kit call
+  due:
+    Step A (own thread, one transaction in the kit file)
+       read the row again   (a caller that waited sees a fresh row and stops here)
+       POST refresh_token   -> new pair stored   (invalid_grant: row marked lost, committed, error raised)
+    Step B (caller)
+       POST the spent token again -> 200: reuse accepted, store newest pair
+                                     invalid_grant: reuse refused
+                                     other failure: not tested
+```
+
+`Canary::KitAccess.client` calls `fresh_token`, so every check gets a token that is valid for at least a day. `/admin` shows the connection (account, expiry, reuse flag) and never a token. The `kit:refresh_now` rake task and `script/live_checks.sh refresh` run one real refresh and read the five lines it prints; the owner runs them once the app has the real keys.
+
 ## The contracts and their schemas
 
 The frozen contracts in `.aeom/contracts/` hold the JSON Schemas that describe Kit's answers and our own. `python script/contracts.py write` copies each schema, byte for byte, into `src/config/contracts/`, and `python script/contracts.py check` fails if a copy drifts. Because those files are generated, `book_check.py` skips them and this chapter explains them once. The Ruby side loads the ones it needs in `Kit::ResponseShapes`. A schema is a lower bound: it lists the fields we read and allows the rest.

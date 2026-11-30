@@ -312,4 +312,56 @@ incident.save
 
     expect(hits).to eq([])
   end
+
+  # Slice 2 (sprint CAP-002 resolutions 2 and 16): app.kit.com is Kit's browser host, so only app/lib/kit/ names it,
+  # a model never calls a Kit class, and the one redirect that leaves our host is written exactly once.
+  def slice2_violations_under(app_dir)
+    found = []
+    Dir.glob(File.join(app_dir, "**", "*")).select { |path| File.file?(path) }.each do |path|
+      relative = path.delete_prefix("#{app_dir}/")
+      text = File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)
+      found << "app/#{relative}: names app.kit.com" if text.include?("app.kit.com") && !relative.start_with?("lib/kit/")
+      found << "app/#{relative}: a model names a Kit class" if relative.start_with?("models/") && text.match?(/Kit::(TokenManager|Client|OAuth)/)
+    end
+    found
+  end
+
+  def allow_other_host_files(app_dir)
+    Dir.glob(File.join(app_dir, "**", "*.rb")).flat_map do |path|
+      Array.new(File.read(path).scan("allow_other_host: true").size, path.delete_prefix("#{app_dir}/"))
+    end
+  end
+
+  it "keeps app.kit.com in app/lib/kit/ and Kit classes out of models (Slice 2)" do
+    expect(slice2_violations_under(Rails.root.join("app").to_s)).to eq([])
+  end
+
+  it "has allow_other_host: true exactly once, in the Kit controller (Slice 2)" do
+    expect(allow_other_host_files(Rails.root.join("app").to_s)).to eq([ "controllers/auth/kit_controller.rb" ])
+  end
+
+  it "notices each Slice 2 violation (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      %w[models controllers lib/kit services/kit].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
+      File.write(File.join(dir, "controllers/sneaky_controller.rb"), "redirect_to 'https://app.kit.com/oauth/authorize', allow_other_host: true
+")
+      File.write(File.join(dir, "controllers/other_controller.rb"), "redirect_to url, allow_other_host: true
+")
+      File.write(File.join(dir, "models/peek.rb"), "Kit::TokenManager.fresh_token
+")
+      File.write(File.join(dir, "lib/kit/oauth.rb"), "AUTHORIZE = 'https://app.kit.com/oauth/authorize'
+")
+      File.write(File.join(dir, "services/kit/token_manager.rb"), "Faraday.post('https://api.kit.com/v4/oauth/token')
+x = 'https://app.kit.com/oauth/token'
+")
+
+      expect(slice2_violations_under(dir)).to contain_exactly(
+        "app/controllers/sneaky_controller.rb: names app.kit.com",
+        "app/models/peek.rb: a model names a Kit class",
+        "app/services/kit/token_manager.rb: names app.kit.com"
+      )
+      expect(allow_other_host_files(dir)).to match_array([ "controllers/sneaky_controller.rb", "controllers/other_controller.rb" ])
+      expect(violations_under(dir)).to include("app/services/kit/token_manager.rb: names Faraday", "app/services/kit/token_manager.rb: names api.kit.com")
+    end
+  end
 end

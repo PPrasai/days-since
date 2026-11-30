@@ -1,5 +1,6 @@
 <% content_for :title, "Incidents" %>
 <main class="admin">
+  <%= render "admin/kit_connection", connection: @connection %>
   <h1>Incidents</h1>
   <% if @incidents.empty? %>
     <p>No incidents yet.</p>

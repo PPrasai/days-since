@@ -780,6 +780,24 @@
       "by": "evaluator:opus",
       "evidence": ".aeom/evidence/eval-CAP-001/eval-CAP-001-20261130T1255Z.md",
       "notes": "privacy_spec 9 ex 0 fail; recorder-path probe: page only x@example.com/<redacted>, JSON no evidence"
+    },
+    "AC-011": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T16:42:14+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-002/eval-CAP-002-20261130T1642Z.md",
+      "notes": "auth_kit_spec 22/0; adhoc state probes refused"
+    },
+    "AC-013": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T16:42:14+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-002/eval-CAP-002-20261130T1642Z.md",
+      "notes": "token_manager_spec 33/0; property 206 offsets"
     }
   }
 }

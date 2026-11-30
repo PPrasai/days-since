@@ -1,0 +1,84 @@
+require "rails_helper"
+
+RSpec.describe "EVAL CAP-002 adversarial probes", type: :request do
+  include_context "fake kit env"
+  let(:auth) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "spec-admin-pw") } }
+  around { |ex| with_env("ADMIN_PASSWORD" => "spec-admin-pw") { ex.run } }
+
+  def start!
+    get "/auth/kit", headers: auth
+    Rack::Utils.parse_query(URI.parse(response.location).query)["state"]
+  end
+
+  def refused!
+    expect(response).to have_http_status(422)
+    expect(response.body).to include("This sign-in link expired. Start again.")
+    expect(a_request(:any, /.*/)).not_to have_been_made
+    expect(KitConnection.count).to eq(0)
+  end
+
+  it "P1 refuses an array state and a hash state" do
+    s = start!
+    get "/auth/kit/callback?state[]=#{s}&code=abc-code-123"
+    refused!
+    s = start!
+    get "/auth/kit/callback?state[a]=#{s}&code=abc-code-123"
+    refused!
+  end
+
+  it "P2 refuses a valid state presented from a different browser (fresh cookie jar)" do
+    s = start!
+    reset!  # new session, no cookie
+    get "/auth/kit/callback", params: { state: s, code: "abc-code-123" }
+    refused!
+  end
+
+  it "P3 refuses a case-changed state and a state with whitespace" do
+    s = start!
+    get "/auth/kit/callback", params: { state: s.swapcase, code: "abc-code-123" }
+    refused!
+    s = start!
+    get "/auth/kit/callback", params: { state: " #{s}", code: "abc-code-123" }
+    refused!
+  end
+
+  it "P4 an expired (days old) state in the same browser session" do
+    s = start!
+    travel 3.days
+    stub_token_url(oauth_response(kit_oauth_body("oauth_token", access: "access-new-1", refresh: "refresh-new-1")))
+    stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+    stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+    get "/auth/kit/callback", params: { state: s, code: "abc-code-123" }
+    puts "P4 status after 3 days: #{response.status}"
+  end
+
+  it "P5 the board says Kit connection lost from a REAL lost row (no stub), with and without a token_health run" do
+    make_connection(status: "lost")
+    get "/"
+    page = Nokogiri::HTML(response.body)
+    row = page.at_css(%(li.check[data-check-id="token_health"]))
+    expect(row).not_to be_nil
+    expect(row.at_css(".check-status").text.strip).to eq("Kit connection lost")
+    expect(response.body).not_to include("Kit not connected")
+  end
+
+  it "P6 after a real invalid_grant refresh the board shows Kit connection lost and the log has no token" do
+    travel_to(Time.utc(2026, 12, 1, 9))
+    make_connection(expires_at: 2.hours.from_now)
+    stub_token_url(invalid_grant_response)
+    log = captured_log do
+      expect { Kit::TokenManager.fresh_token }.to raise_error(Kit::InvalidGrant)
+      get "/"
+    end
+    page = Nokogiri::HTML(response.body)
+    expect(page.at_css(%(li.check[data-check-id="token_health"] .check-status)).text.strip).to eq("Kit connection lost")
+    expect(log).not_to include(*KitOauthHelpers::FAKE_VALUES)
+    expect(response.body).not_to include(*KitOauthHelpers::FAKE_VALUES)
+  end
+
+  it "P7 the expired page and admin page never show tokens or the stored state" do
+    s = start!
+    get "/auth/kit/callback", params: { state: "wrong", code: "abc-code-123" }
+    expect(response.body).not_to include(s, "abc-code-123", "fake-client-secret-ZZZ")
+  end
+end

@@ -10,6 +10,7 @@ module Admin
 
     def index
       @incidents = Incident.order(opened_at: :desc, id: :desc)
+      @connection = KitConnection.current
     end
 
     def update

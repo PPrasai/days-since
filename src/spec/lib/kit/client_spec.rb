@@ -266,3 +266,100 @@ RSpec.describe Kit::Client do
     end
   end
 end
+
+# CON-001 section 2.1 on the token URL (I-04): the same mapping as Kit::Client, plus invalid_grant. The 401 bodies on
+# the token URL are built here, because no real capture of one exists (sprint review, resolution 5).
+RSpec.describe Kit::OAuth do
+  include_context "fake kit env"
+
+  let(:url) { KitOauthHelpers::TOKEN_URL }
+  let(:log) { StringIO.new }
+  let(:oauth) { described_class.new(logger: Logger.new(log)) }
+  let(:calls) do
+    {
+      exchange_code: -> { oauth.exchange_code(code: "abc-code-123") },
+      refresh: -> { oauth.refresh(refresh_token: "refresh-old") },
+      refresh_again: -> { oauth.refresh_again(refresh_token: "refresh-old") }
+    }
+  end
+
+  it "raises Kit::InvalidGrant with Kit's description as the message on every call, from the real 400 fixture" do
+    stub_request(:post, url).to_return(invalid_grant_response)
+    description = kit_body("oauth_token.invalid_grant").fetch("error_description")
+
+    calls.each_value { |call| expect { call.call }.to raise_error(Kit::InvalidGrant, description) { |e| expect(e.status).to eq(400) } }
+  end
+
+  it "raises a plain Kit::Error, with no body text, for a 400 that is not invalid_grant" do
+    bodies = {
+      "Kit error shape (built, no real capture)" => { errors: [ "planted-body-text" ] }.to_json,
+      "another OAuth error (built, no real capture)" => { error: "invalid_client", error_description: "planted-body-text" }.to_json,
+      "not JSON" => "<html>planted-body-text</html>"
+    }
+    bodies.each_value do |body|
+      stub_request(:post, url).to_return(status: 400, body: body)
+      calls.each_value do |call|
+        expect { call.call }.to raise_error(Kit::Error) { |e|
+          expect(e).not_to be_a(Kit::InvalidGrant)
+          expect(e.message).to eq("Kit answered 400, which the contract does not list")
+        }
+      end
+    end
+  end
+
+  it "raises Kit::Unauthorized with a fixed message for a 401, whatever the body (built, no real capture)" do
+    [ { error: "invalid_client", error_description: "planted-body-text" }.to_json, kit_body("account_get.401").to_json, "" ].each do |body|
+      stub_request(:post, url).to_return(status: 401, body: body)
+      calls.each_value { |call| expect { call.call }.to raise_error(Kit::Unauthorized, "Kit refused the client credentials") }
+    end
+  end
+
+  it "maps 429 with and without Retry-After, 5xx, timeouts and refused connections" do
+    stub_request(:post, url).to_return(status: 429, body: "", headers: { "Retry-After" => "30" })
+    expect { calls[:refresh].call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(30) }
+    stub_request(:post, url).to_return(status: 429, body: "")
+    expect { calls[:refresh].call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(60) }
+    stub_request(:post, url).to_return(status: 502, body: "")
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable, /502/)
+    stub_request(:post, url).to_raise(Faraday::TimeoutError)
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:timeout) }
+    stub_request(:post, url).to_raise(Faraday::ConnectionFailed.new("refused"))
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:no_answer) }
+  end
+
+  it "raises Kit::ShapeDrift listing /expires_in when a 200 has expires_in as a string (seeded violation)" do
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body.merge("expires_in" => "172800")))
+
+    calls.each_value { |call| expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).to include("/expires_in") } }
+  end
+
+  it "keeps token values out of a shape drift: the message, the paths and the log hold none of them (new 31)" do
+    marker = "planted-marker-9f3a"
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body.merge("access_token" => 12_345, "refresh_token" => marker, "token_type" => marker)))
+
+    captured = captured_log do
+      expect { calls[:refresh].call }.to raise_error(Kit::ShapeDrift) do |e|
+        expect(e.paths).to include("/access_token")
+        expect([ e.message, e.paths, e.shape ].flatten.join(" ")).not_to include(marker, "12345")
+      end
+    end
+
+    expect(captured + log.string).not_to include(marker)
+  end
+
+  it "logs the token call as POST /v4/oauth/token status=200 and never the secret, the code or a token (I-10)" do
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body("oauth_token", access: "access-secret-1", refresh: "refresh-secret-1")))
+
+    oauth.exchange_code(code: "abc-code-123")
+
+    expect(log.string).to match(%r{kit POST /v4/oauth/token status=200 duration_ms=\d})
+    expect(log.string).not_to include("fake-client-secret-ZZZ", "abc-code-123", "access-secret-1", "refresh-secret-1", "fake-client-id")
+  end
+
+  it "uses an open timeout of 5 s and a read timeout of 10 s, and sends no Bearer header" do
+    options = oauth.connection.options
+
+    expect([ options.open_timeout, options.read_timeout ]).to eq([ 5, 10 ])
+    expect(oauth.connection.headers.keys).not_to include("Authorization")
+  end
+end

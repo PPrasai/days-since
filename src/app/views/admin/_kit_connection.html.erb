@@ -1,0 +1,15 @@
+<%# The Kit connection panel at the top of /admin. It shows facts about the connection, never a token. %>
+<section class="kit-connection">
+  <h2>Kit connection</h2>
+  <% if connection.nil? %>
+    <p>Not connected to Kit</p>
+    <p><a href="<%= auth_kit_path %>">Connect to Kit</a></p>
+  <% elsif connection.lost? %>
+    <p>Kit connection lost</p>
+    <p><a href="<%= auth_kit_path %>">Connect to Kit again</a></p>
+  <% else %>
+    <p>Connected to Kit account <%= connection.kit_account_id %></p>
+    <p>Access token valid until <%= connection.expires_at.utc.strftime("%-d %b %Y %H:%M") %> UTC</p>
+    <p>Refresh token reuse: <%= { true => "accepted", false => "refused" }.fetch(connection.refresh_reuse_accepted, "not tested yet") %></p>
+  <% end %>
+</section>

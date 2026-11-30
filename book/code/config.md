@@ -38,7 +38,7 @@ The step list that `bin/ci` runs: setup, rubocop, the gem audit, the importmap a
 Rails' encrypted secrets file. We do not use it: all secrets come from environment variables instead (see AS section 6), so there is no master key to ship. It stays as Rails made it.
 
 ### src/config/database.yml
-<!-- sha: 816f272de9b3 -->
+<!-- sha: 0f200d390c2c -->
 
 Where the SQLite files are. YAML file with a little ERB inside. Rails made it. In Slice 0 we gave development a second database, `queue`, so Solid Queue can run in development. See [Solid Queue](../02-rails.md#solid-queue-and-the-dev-queue-database).
 
@@ -53,9 +53,23 @@ default: &default
   adapter: sqlite3
   max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
   timeout: 5000
+  # Write transactions take the write lock when they begin (Rails 8 does this by default; written here so it stays).
+  # Canary::IncidentRecorder relies on it: its "is one open?" lookup and its insert then cannot interleave with
+  # another writer.
+  default_transaction_mode: immediate
 ```
 
-The top comments are Rails' notes. `default: &default` defines a block of shared settings with a YAML *anchor* (`&default`), and `<<: *default` later copies it in. Each database uses the sqlite3 adapter, a connection pool the size of `RAILS_MAX_THREADS` (5 if unset), and a 5 second wait if the file is locked.
+The shared defaults. Each environment now has two databases, so each has a `primary` entry and a `kit` entry.
+
+```yaml
+# The kit database: a waiting refresher must not give up before two Kit calls of 15 s each have finished.
+kit: &kit
+  <<: *default
+  timeout: 45000
+  migrations_paths: db/kit_migrate
+```
+
+The kit database defaults: a 45 s lock timeout so a waiting refresher outlasts two Kit calls of 15 s, and its own migrations folder `db/kit_migrate`.
 
 ```yaml
 # Development has a queue database too, so Solid Queue can run inside Puma (SPEC section 5.4).
@@ -68,22 +82,31 @@ development:
     <<: *default
     database: storage/development_queue.sqlite3
     migrations_paths: db/queue_migrate
+  # The Kit connection (access and refresh token) has its own file, so a token refresh can hold the write lock
+  # across the Kit call without ever making a webhook insert wait (sprint CAP-002, resolution 17).
+  kit:
+    <<: *kit
+    database: storage/development_kit.sqlite3
 ```
 
-**Our change.** Development now has two databases, named `primary` and `queue`. The queue lives in its own file, `storage/development_queue.sqlite3`, because Solid Queue writes to it all the time. `migrations_paths` says where its migrations would go. Before this change, Puma crashed in development with "Could not find table solid_queue_processes".
+Development: the main file plus `storage/development_kit.sqlite3` for the connection.
 
 ```yaml
 # Warning: The database defined as "test" will be erased and
 # re-generated from your development database when you run "rake".
 # Do not set this db to the same as development or production.
 test:
-  <<: *default
-  # TEST_DATABASE lets ./rd keep the test file in the container's /tmp, so a spec run never fights
-  # another process (the post-edit hook, or ds-dev) over one file on the mounted folder.
-  database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3") %>
+  primary:
+    <<: *default
+    # TEST_DATABASE lets ./rd keep the test file in the container's /tmp, so a spec run never fights
+    # another process (the post-edit hook, or ds-dev) over one file on the mounted folder.
+    database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3") %>
+  kit:
+    <<: *kit
+    database: <%= ENV.fetch("TEST_DATABASE", "storage/test.sqlite3").sub(/\.sqlite3\z/, "_kit.sqlite3") %>
 ```
 
-The test database. It is wiped by the test run, so it is a separate file. Tests use the `:test` job adapter and need no queue database.
+Test: `primary` as before, and a kit file derived from `TEST_DATABASE` so `./rd` keeps both files in the container's `/tmp`.
 
 ```yaml
 # Store production database in the storage/ directory, which by default
@@ -104,11 +127,12 @@ production:
     <<: *default
     database: storage/production_cable.sqlite3
     migrations_paths: db/cable_migrate
+  kit:
+    <<: *kit
+    database: storage/production_kit.sqlite3
 ```
 
-Production has four databases: the app data, the cache, the queue and the cable messages. All are files in `storage/`, which is a Docker volume. We changed only the comment, which used to name Kamal; it now points to `deploy/compose.yaml`.
-
-Review fix 9 change: the default block now says `default_transaction_mode: immediate`. SQLite then takes the write lock when a transaction begins, so the incident recorder's look-then-insert cannot interleave with another writer. Rails 8 already does this by default. Writing it down keeps it that way, and `incident_recorder_spec` checks it.
+Production: the main file, the queue, cache and cable files, and `storage/production_kit.sqlite3`.
 
 ### src/config/environment.rb
 <!-- sha: 73b2e731e02c -->
@@ -326,14 +350,59 @@ Settings for Propshaft, the asset pipeline. It is empty apart from comments.
 Where a Content Security Policy would be set. It is all comments for now. We may turn a policy on when the board page is built.
 
 ### src/config/initializers/filter_parameter_logging.rb
-<!-- sha: 9987c5f2af27 -->
+<!-- sha: 0d83a5b1a8eb -->
 
 Names of request parameters that Rails hides in the log, such as anything with `token`, `secret` or `email` in its name. It is one reason a token does not leak into our logs. Slice 1 added `:first_name` and `:fields`, so Kit subscriber data stays out of the log even if a body is parsed by mistake. This is defence in depth: the real protection is that the controller stops Rails from parsing the body.
 
+```ruby
+# Be sure to restart your server when you modify this file.
+
+# Configure parameters to be partially matched (e.g. passw matches password) and filtered from the log file.
+# Use this to limit dissemination of sensitive information.
+# See the ActiveSupport::ParameterFilter documentation for supported notations and behaviors.
+Rails.application.config.filter_parameters += [
+  :passw, :email, :secret, :token, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
+  # Kit subscriber data (Slice 1): never in the log, even if a body is parsed by mistake.
+  :first_name, :fields,
+  # Kit's OAuth callback carries a one-time code and the state nonce in the query string (Slice 2). Anchored, so a
+  # bare :state would not also hide the Incident column of that name from the logged attributes.
+  /\Acode\z/, /\Astate\z/
+]
+# The authorize redirect carries the state in its URL, so the "Redirected to" log line must not print it.
+Rails.application.config.filter_redirect << %r{/oauth/authorize}
+```
+
+The list of parameter names hidden in logs. Slice 2 adds `/\Acode\z/` and `/\Astate\z/` for Kit's callback, anchored so they match only those exact names. The last line hides the authorize redirect's URL in the "Redirected to" log line.
+
 ### src/config/initializers/inflections.rb
-<!-- sha: e2c18b803625 -->
+<!-- sha: d1d2dcf61754 -->
 
 A place to teach Rails unusual plurals. It is all comments.
+
+```ruby
+# Be sure to restart your server when you modify this file.
+
+# Add new inflection rules using the following format. Inflections
+# are locale specific, and you may define rules for as many different
+# locales as you wish. All of these examples are active by default:
+# ActiveSupport::Inflector.inflections(:en) do |inflect|
+#   inflect.plural /^(ox)$/i, "\\1en"
+#   inflect.singular /^(ox)en/i, "\\1"
+#   inflect.irregular "person", "people"
+#   inflect.uncountable %w( fish sheep )
+# end
+
+# These inflection rules are supported but not enabled by default:
+# ActiveSupport::Inflector.inflections(:en) do |inflect|
+#   inflect.acronym "RESTful"
+# end
+
+# app/lib/kit/oauth.rb defines Kit::OAuth, but Zeitwerk would look for Kit::Oauth from that file name. This tells the
+# autoloaders the one exception, without changing how any other word is spelled.
+Rails.autoloaders.each { |autoloader| autoloader.inflector.inflect("oauth" => "OAuth") }
+```
+
+Tells both autoloaders that the file name `oauth` means the constant `OAuth`, so `app/lib/kit/oauth.rb` defines `Kit::OAuth`.
 
 ### src/config/locales/en.yml
 <!-- sha: ad72af216ad0 -->
@@ -417,26 +486,27 @@ Jobs that Solid Queue starts on a schedule. In production it clears finished job
 Slice 4 change: Slice 4: this file is now generated by `bin/rails canary:write_recurring` from the manifest. It keeps the Rails cleanup task and adds one task per scheduled check, production only. Solid Queue 1.7.2 reads recurring tasks only from this file. A spec fails when the file and the manifest disagree.
 
 ### src/config/routes.rb
-<!-- sha: 43332df41dbc -->
+<!-- sha: f0394f1ddd79 -->
 
 The route table: which URL goes to which controller action. See [routes](../02-rails.md#routes).
 
 ```ruby
 Rails.application.routes.draw do
-  # Health check for the deploy script and the smoke test: 200 when the app boots, 500 when it does not.
-  get "up" => "rails/health#show", as: :rails_health_check
 ```
 
 `Rails.application.routes.draw do ... end` is the block that holds every route. The `up` route is Rails' health check. It answers 200 when the app boots.
 
 ```ruby
+  # Health check for the deploy script and the smoke test: 200 when the app boots, 500 when it does not.
+  get "up" => "rails/health#show", as: :rails_health_check
+
   # The public safety board (Slice 5): the page, and the same facts as JSON. The page always answers HTML, even to a
   # client that asks for JSON, and the JSON route has no other format.
   root "board#show", defaults: { format: "html" }
   get "incidents.json" => "board#incidents", as: :incidents_json, format: false, defaults: { format: "json" }
 ```
 
-The public board. `root "board#show"` maps `/` to `BoardController#show`. `defaults: { format: "html" }` means the page answers HTML even when the client sends `Accept: application/json`. The second route maps `/incidents.json` to `BoardController#incidents`. `format: false` stops Rails from reading `.json` as a format suffix, and `defaults: { format: "json" }` fixes the format. `as: :incidents_json` names it. There is no `/incidents` route, so that path is a 404.
+The Rails health check, unchanged.
 
 ```ruby
   # Kit sends its events here. Signature-authenticated, so CSRF is skipped for this one action only.
@@ -444,6 +514,15 @@ The public board. `root "board#show"` maps `/` to `BoardController#show`. `defau
 ```
 
 Kit's webhook door. `post` limits it to POST. Signature-authenticated, so CSRF is skipped for this one action in the controller.
+
+```ruby
+  # Connect the app to Kit with OAuth (Slice 2). /auth/kit needs the admin password; the callback is guarded by the
+  # state nonce only. GET only: there is no route that changes anything on a POST.
+  get "auth/kit" => "auth/kit#authorize", as: :auth_kit
+  get "auth/kit/callback" => "auth/kit#callback", as: :auth_kit_callback
+```
+
+The two OAuth routes: `/auth/kit` starts the flow and `/auth/kit/callback` is where Kit sends the browser back. Both are GET only; nothing changes on a POST.
 
 ```ruby
   # The owner's incident list and classify form (CON-days-since-003 section 3). Basic auth, CSRF on.
@@ -610,4 +689,79 @@ end
 ```
 
 `after_initialize` runs the block once the app and its autoloaded classes exist. `Canary::Manifest.boot!` loads `config/app_manifest.yml`, checks it, and raises with every problem if it is wrong. An exception during boot stops Puma, so a bad manifest never serves a request.
+
+### src/config/initializers/active_record_encryption.rb
+<!-- sha: 749f1c686beb -->
+
+Chooses the three Active Record encryption keys for each environment and sets them before models load. Test uses fixed throwaway keys. Development uses the environment variables when all three are set, else keys derived from this checkout's own secret. Production needs the three variables and refuses to start without them. See [encryption at rest](../02-rails.md).
+
+```ruby
+# Active Record encryption keys (SPEC section 5.3, sprint CAP-002 resolution 11). KitConnection stores the Kit
+# access and refresh token encrypted with these. The rules, one per environment:
+#   test         fixed throwaway keys below. The test database only ever holds fake tokens.
+#   development  the three ACTIVE_RECORD_ENCRYPTION_* variables when all are set, otherwise three keys derived from
+#                this checkout's own secret_key_base (Rails keeps it in the git-ignored tmp/local_secret.txt).
+#                No key is ever written in a file that is committed: this repository is public.
+#   production   the three variables only. A blank one stops the boot and names the variable. There is no default.
+module ActiveRecordEncryptionKeys
+  VARIABLES = {
+    primary_key: "ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY",
+    deterministic_key: "ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY",
+    key_derivation_salt: "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT"
+  }.freeze
+
+  # Test only. Not secret: they protect nothing but fake tokens in a throwaway database.
+  TEST_KEYS = {
+    primary_key: "test-only-primary-key-0123456789abcdef",
+    deterministic_key: "test-only-deterministic-key-0123456789",
+    key_derivation_salt: "test-only-key-derivation-salt-0123456789"
+  }.freeze
+```
+
+The module holds the variable names, the throwaway test keys, and three pure methods, so a spec can try every environment without booting one. `resolve` picks the keys; `required!` raises, naming every blank variable; `derived` makes 32-byte keys from the key generator with a fixed purpose string per key.
+
+```ruby
+  # Pure: it reads nothing global, so a spec can feed it any environment. key_generator answers
+  # generate_key(purpose, length) like Rails.application.key_generator. build is true while the Docker image is
+  # built (SECRET_KEY_BASE_DUMMY), when production has no keys yet and none are used.
+  def self.resolve(env:, rails_env:, key_generator:, build: false)
+    from_env = VARIABLES.transform_values { |name| env[name].to_s.strip }
+    case rails_env.to_s
+    when "test" then TEST_KEYS
+    when "production" then build ? derived(key_generator) : required!(from_env)
+    else from_env.values.all?(&:present?) ? from_env : derived(key_generator)
+    end
+  end
+```
+
+`resolve` is a `case` on the environment name. While the Docker image builds (`SECRET_KEY_BASE_DUMMY` set) production has no keys, so it derives them just to boot.
+
+```ruby
+  def self.required!(from_env)
+    blank = VARIABLES.select { |key, _name| from_env[key].blank? }.values
+    raise "Set #{blank.join(', ')} (bin/rails db:encryption:init makes them). Production never starts without them." if blank.any?
+
+    from_env
+  end
+```
+
+Collects the names of blank variables and raises one message naming them all.
+
+```ruby
+  def self.derived(key_generator)
+    VARIABLES.keys.to_h { |key| [ key, key_generator.generate_key("days-since/active-record-encryption/#{key}", 32).unpack1("H*") ] }
+  end
+end
+
+keys = ActiveRecordEncryptionKeys.resolve(
+  env: ENV, rails_env: Rails.env, key_generator: Rails.application.key_generator, build: ENV["SECRET_KEY_BASE_DUMMY"].present?
+)
+Rails.application.config.active_record.encryption.primary_key = keys[:primary_key]
+Rails.application.config.active_record.encryption.deterministic_key = keys[:deterministic_key]
+Rails.application.config.active_record.encryption.key_derivation_salt = keys[:key_derivation_salt]
+# A column that is not encrypted yet is an error, never silently read as plain text (I-08).
+Rails.application.config.active_record.encryption.support_unencrypted_data = false
+```
+
+Derives one hex key per name from the app secret.
 

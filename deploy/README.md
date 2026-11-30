@@ -72,14 +72,14 @@ Keep every value in single quotes, so Docker Compose does not read a `$` as a va
 | Name | Where it comes from |
 |---|---|
 | `SECRET_KEY_BASE` | `openssl rand -hex 64` |
-| `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | `openssl rand -hex 32` for each (needed from Slice 2, harmless before) |
+| `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT` | `openssl rand -hex 32` for each (required from Slice 2: production refuses to boot without them) |
 | `ADMIN_PASSWORD` | a long random password |
 | `KIT_CLIENT_ID`, `KIT_CLIENT_SECRET` | the Kit app in the Kit developer settings |
 | `KIT_REDIRECT_URI` | `https://rails.pprasai.io/auth/kit/callback` |
 | `KIT_WEBHOOK_SECRET`, `KIT_WEBHOOK_ENDPOINT_ID` | the webhook endpoint from Slice 1 (the endpoint id is `6030`) |
 | `CANARY_EMAIL_TEMPLATE` | a plus-address of your mailbox with a `{n}` slot (SPEC section 5.3) |
 
-`compose.yaml` itself sets `RAILS_ENV`, `SOLID_QUEUE_IN_PUMA` and `PUBLIC_BASE_URL`. The first deploy works with just `SECRET_KEY_BASE`. Never put `KIT_TEST_ACCESS_TOKEN`, `KIT_TEST_REFRESH_TOKEN` or `KIT_API_KEY` here: they are for local work only.
+`compose.yaml` itself sets `RAILS_ENV`, `SOLID_QUEUE_IN_PUMA` and `PUBLIC_BASE_URL`. From Slice 2 the app does not start in production without `SECRET_KEY_BASE` and the three `ACTIVE_RECORD_ENCRYPTION_*` keys (the error names the blank one). Add `ADMIN_PASSWORD` and the `KIT_CLIENT_*` values before you connect to Kit. Never put `KIT_TEST_ACCESS_TOKEN`, `KIT_TEST_REFRESH_TOKEN` or `KIT_API_KEY` here: they are for local work only.
 
 ### 4. DNS and Caddy
 

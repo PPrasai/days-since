@@ -1,0 +1,15 @@
+Run options: exclude {live: true}
+
+EVAL CAP-002 adversarial probes
+  P1 refuses an array state and a hash state
+  P2 refuses a valid state presented from a different browser (fresh cookie jar)
+  P3 refuses a case-changed state and a state with whitespace
+P4 status after 3 days: 302
+  P4 an expired (days old) state in the same browser session
+  P5 the board says Kit connection lost from a REAL lost row (no stub), with and without a token_health run
+  P6 after a real invalid_grant refresh the board shows Kit connection lost and the log has no token
+  P7 the expired page and admin page never show tokens or the stored state
+
+Finished in 2.4 seconds (files took 25.55 seconds to load)
+7 examples, 0 failures
+

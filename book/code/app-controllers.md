@@ -274,7 +274,7 @@ end
 The `end`s close the class and the module.
 
 ### src/app/controllers/admin/incidents_controller.rb
-<!-- sha: 19a30955fe11 -->
+<!-- sha: 8b746765e0b7 -->
 
 The owner's list of incidents (`GET /admin`) and the one write the owner makes (`PATCH /admin/incidents/:id`): a cause and, optionally, the human minutes. The body is checked against the `ADMIN_CLASSIFY` JSON schema, never by hand-written rules. Background: [controllers](../02-rails.md).
 
@@ -295,29 +295,20 @@ The same `Admin` namespace as the base controller.
   # (CON-days-since-003 section 3, AS section 4). The body is checked against the ADMIN_CLASSIFY schema, not by
   # hand. A JSON body is checked as it comes, so an extra key is refused. A form body is first reduced to the two
   # known fields, an empty minutes field meaning absent and digits becoming an integer.
-```
-
-A comment block. It names the contract section and the rule for the two kinds of body: JSON is checked as it arrives, a form is first cut down to the two known fields.
-
-```ruby
   class IncidentsController < BaseController
+    CLASSIFY = JSONSchemer.schema(Rails.root.join("config/contracts/admin_classify.schema.json"))
 ```
 
 `IncidentsController` inherits from `BaseController`, so it gets the password check, the rate limit and `no-store` for free.
 
 ```ruby
-    CLASSIFY = JSONSchemer.schema(Rails.root.join("config/contracts/admin_classify.schema.json"))
-```
-
-`CLASSIFY` is the schema, loaded once when the class loads. The file in `config/contracts/` is a copy of the contract, so the app checks the same rule the contract states.
-
-```ruby
     def index
       @incidents = Incident.order(opened_at: :desc, id: :desc)
+      @connection = KitConnection.current
     end
 ```
 
-`index` is the list action. It loads every incident, newest first (ties broken by id). `@incidents` starts with `@`, an instance variable, which is how a controller hands data to its view `index.html.erb`. No `render` is needed: Rails renders the template with the action's name.
+Loads the incidents as before, and now also `@connection`, the row the Kit panel at the top of the page shows.
 
 ```ruby
     def update
@@ -377,16 +368,11 @@ A comment block. It names the contract section and the rule for the two kinds of
         [ error["data_pointer"], *missing ]
       end.uniq
     end
-```
-
-`failing_paths` asks the schema for its errors and turns each into a JSON pointer such as `/cause`. When the schema complains that a key is missing, the pointer of the object alone is not enough, so the missing key is added too (`"#{pointer}/#{key}"`). `flat_map` joins the lists, `uniq` drops repeats. The browser or a script can show exactly which field was wrong.
-
-```ruby
   end
 end
 ```
 
-The two `end`s close the class and the module.
+`failing_paths` asks the schema for its errors and turns each into a JSON pointer such as `/cause`. When the schema complains that a key is missing, the pointer of the object alone is not enough, so the missing key is added too (`"#{pointer}/#{key}"`). `flat_map` joins the lists, `uniq` drops repeats. The browser or a script can show exactly which field was wrong.
 
 ### src/app/helpers/board_helper.rb
 <!-- sha: 1ce1421ec89a -->
@@ -498,4 +484,76 @@ end
 ```
 
 `minutes_text` splits minutes into days, hours and minutes with `divmod` (quotient and remainder at once). It shows days and hours when there is a day, hours and minutes when there is an hour, and minutes otherwise. `compact` drops the `nil` parts and `join(" ")` glues the rest.
+
+### src/app/controllers/auth/kit_controller.rb
+<!-- sha: d77b9544d026 -->
+
+The two OAuth routes. `authorize` sends the owner to Kit's consent screen with a fresh single-use `state`; `callback` checks the state, swaps the code for tokens through `Kit::TokenManager.connect!` and returns to `/admin`. It inherits the Basic Auth of `Admin::BaseController`, except that `callback` skips it: Kit's redirect carries no password, and the state is the proof. See [OAuth](../03-kit.md).
+
+```ruby
+module Auth
+```
+
+`module Auth` is a namespace for the controller, so the file is `auth/kit_controller.rb`.
+
+```ruby
+  # The OAuth connect flow (CON-001 section 1.2). /auth/kit starts it and needs the admin password, so a stranger
+  # cannot connect their own Kit account. The callback is the address Kit sends the browser back to: it cannot carry
+  # a password, so the single-use state nonce is its only guard. Nothing here ever shows a token, a code or a state.
+  class KitController < Admin::BaseController
+    skip_before_action :authenticate, only: :callback
+```
+
+The class and its filters. `skip_before_action :authenticate, only: :callback` leaves `callback` open to Kit's redirect. The `rescue_from` lines map each Kit error to a page: `InvalidGrant` to 422 "refused", `Unavailable` and `RateLimited` to 503, any other `Kit::Error` to 502.
+
+```ruby
+    # Put a fresh random state in the session and send the browser to Kit's consent screen.
+    def authorize
+      return render(:not_configured, status: 503) unless Kit::OAuth.configured?
+
+      state = SecureRandom.urlsafe_base64(32)
+      session[:kit_oauth_state] = state
+      redirect_to Kit::OAuth.authorize_url(state: state), allow_other_host: true
+    end
+```
+
+`authorize` makes a random state, stores it in the session, and redirects to `Kit::OAuth.authorize_url`. `allow_other_host: true` is needed because the host is Kit's; it is the only place in `app/` that has it, and a spec checks that.
+
+```ruby
+    def callback
+      stored = session.delete(:kit_oauth_state) # single use: gone whether or not it matches
+      return render(:expired, status: 422) unless state_matches?(params[:state], stored)
+      return render(:refused, status: 422) if params[:error].present? # the owner clicked deny; nothing is echoed
+      return render(:expired, status: 422) if params[:code].blank?
+
+      Kit::TokenManager.connect!(code: params[:code].to_s)
+      redirect_to admin_path
+    rescue Kit::InvalidGrant
+      render :refused, status: 422
+    rescue Kit::Unavailable, Kit::RateLimited
+      render :unavailable, status: 503
+    rescue Kit::Error
+      render :unavailable, status: 502
+    end
+```
+
+`callback` takes the stored state out of the session first (`session.delete`, so it works once), compares with `state_matches?`, and only then calls `connect!` with the code. A wrong, missing or reused state, a denial from Kit, or a missing code all show the "expired" page and call Kit zero times. A good connect redirects to `admin_path` and nothing else.
+
+```ruby
+    private
+```
+
+Everything below is private.
+
+```ruby
+    def state_matches?(given, stored)
+      return false if given.blank? || stored.blank?
+
+      secure_equal?(given.to_s, stored.to_s)
+    end
+  end
+end
+```
+
+`secure_equal?` compares in constant time so the answer cannot be guessed from timing, and two blank strings never match.
 

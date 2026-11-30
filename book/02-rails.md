@@ -131,6 +131,30 @@ A CSP is a response header that tells the browser what the page may load. `conte
 
 Propshaft serves files from `app/assets` with a fingerprint in the name. The one stylesheet uses CSS custom properties (`--ink`, `--paper`) for colours and a `prefers-color-scheme: dark` block for dark mode. There is no build step.
 
+## Encryption at rest (Slice 2)
+
+`encrypts :access_token, :refresh_token` in `KitConnection` makes Active Record encrypt the two columns when it writes and decrypt when it reads. The SQLite file then holds a small JSON payload, not the token. The encryption is not deterministic: the same token gives a different payload every time, which is safer and means we cannot search by token. `support_unencrypted_data = false` makes a plain value in an encrypted column an error. The keys come from three environment variables (`bin/rails db:encryption:init` makes them). Test uses fixed throwaway keys, development derives keys from the checkout's own secret, and production refuses to start without the variables, naming the blank one. The Docker image build has no keys, so the check is skipped while `SECRET_KEY_BASE_DUMMY` is set.
+
+## A second database file
+
+`database.yml` lists a `kit` database next to the main one, and `KitRecord` calls `connects_to` to use it. A token refresh holds the write lock for the whole time it waits for Kit. In its own file that lock can never make a webhook insert wait. Migrations for it live in `db/kit_migrate/`, and `db/kit_schema.rb` is its schema.
+
+## State, secure_compare and Basic auth on a callback
+
+The OAuth state is a random value kept in the session. On the callback we take it out of the session first (`session.delete`), so it works once even if the check fails, then compare with `ActiveSupport::SecurityUtils.secure_compare`. That compares in constant time, so an attacker cannot learn it byte by byte from how long the answer takes. Basic auth guards `/auth/kit`, but Kit's redirect cannot carry a password, so the callback skips it with `skip_before_action` and relies on the state alone. A wrong, missing or reused state shows one page, with no Kit call.
+
+## Filtering what is logged
+
+`config.filter_parameters` hides values by name in logs. We add `/\Acode\z/` and `/\Astate\z/`: the `\A` and `\z` anchors mean the whole name, so a longer name that contains "state" is not hidden by accident. The URL of the redirect to Kit holds the state, so `filter_redirect` hides it in the "Redirected to" line.
+
+## Rake task guards
+
+`kit:connect_from_env` spends a real refresh token, so it checks `Rails.env.development?` first and exits with a message in any other environment. It names every blank variable. `kit:refresh_now` prints fixed `key=value` lines and never a token, so a script can read them.
+
+## Threads and transactional tests
+
+Specs normally run each example inside a transaction that is rolled back. A thread has its own database connection and cannot see that transaction. The single-flight specs therefore turn transactional tests off for their group, create real rows, and delete them in an `after` block. The thread itself runs inside `Rails.application.executor.wrap` so it gets and returns a connection correctly. A mask like `Thread.handle_interrupt` on the caller did not work: Rails turns async exceptions back on around every SQL call, so we use a detached thread instead.
+
 ## Surprises so far (Rails)
 
 - **Stale pid file.** After a container is killed, `src/tmp/pids/server.pid` stays behind. In a fresh container pid 1 is always alive, so Rails thinks a server is already running and refuses to start. `script/init.sh` now deletes the file first.

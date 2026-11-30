@@ -10,6 +10,11 @@ Rails.application.routes.draw do
   # Kit sends its events here. Signature-authenticated, so CSRF is skipped for this one action only.
   post "webhooks/kit" => "webhooks#create"
 
+  # Connect the app to Kit with OAuth (Slice 2). /auth/kit needs the admin password; the callback is guarded by the
+  # state nonce only. GET only: there is no route that changes anything on a POST.
+  get "auth/kit" => "auth/kit#authorize", as: :auth_kit
+  get "auth/kit/callback" => "auth/kit#callback", as: :auth_kit_callback
+
   # The owner's incident list and classify form (CON-days-since-003 section 3). Basic auth, CSRF on.
   get "admin" => "admin/incidents#index", as: :admin
   patch "admin/incidents/:id" => "admin/incidents#update", as: :admin_incident

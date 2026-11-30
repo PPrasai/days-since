@@ -14,3 +14,7 @@
 # ActiveSupport::Inflector.inflections(:en) do |inflect|
 #   inflect.acronym "RESTful"
 # end
+
+# app/lib/kit/oauth.rb defines Kit::OAuth, but Zeitwerk would look for Kit::Oauth from that file name. This tells the
+# autoloaders the one exception, without changing how any other word is spelled.
+Rails.autoloaders.each { |autoloader| autoloader.inflector.inflect("oauth" => "OAuth") }

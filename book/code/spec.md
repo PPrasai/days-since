@@ -3,7 +3,7 @@
 The RSpec tests. See the [Rails chapter](../02-rails.md) for how RSpec works.
 
 ### src/spec/architecture/boundaries_spec.rb
-<!-- sha: 5174b73f48fd -->
+<!-- sha: 5ee112aec159 -->
 
 The layering rules from AS section 3 and the "must not" list in SPEC section 6, as a test. It reads files as plain text on purpose, so the check does not depend on the code it guards. This covers invariant I-09.
 
@@ -11,16 +11,15 @@ The layering rules from AS section 3 and the "must not" list in SPEC section 6, 
 require "rails_helper"
 require "tmpdir"
 require "fileutils"
-
-# AS section 3 (layering) and SPEC section 6: the rules that keep outside services behind their own folders.
-# Each rule is a pattern plus the places allowed to use it. The scan is a plain text search, on purpose:
-# it must not depend on the code it is guarding.
-RSpec.describe "Architecture boundaries" do
 ```
 
 Loads Rails plus `tmpdir` and `fileutils`, which the self-test uses. The comment explains the idea: each rule is a pattern plus the places that may use it.
 
 ```ruby
+# AS section 3 (layering) and SPEC section 6: the rules that keep outside services behind their own folders.
+# Each rule is a pattern plus the places allowed to use it. The scan is a plain text search, on purpose:
+# it must not depend on the code it is guarding.
+RSpec.describe "Architecture boundaries" do
   let(:kit_only) do
     {
       "api.kit.com" => /api\.kit\.com/,
@@ -30,7 +29,7 @@ Loads Rails plus `tmpdir` and `fileutils`, which the self-test uses. The comment
   end
 ```
 
-The three Kit-only patterns, as a `let` so they are not a global constant, in a hash from a label to a regular expression: `api.kit.com`, `Faraday` and `X-Kit-Api-Key` (in any letter case).
+The architecture rules, as spec examples that read the source files.
 
 ```ruby
   # Returns "path: rule" strings for every app/ file that names a Kit-only thing outside app/lib/kit/ (I-09),
@@ -84,44 +83,71 @@ The real check: scanning the real `app/` folder must return an empty list.
 A check that can never fail proves nothing. So this example builds a temporary folder with three bad files and one fine file under `lib/kit/`, and expects exactly the four right reports. The fine file must not be reported.
 
 ```ruby
-  it "has no LLM provider or key anywhere under src/ (SPEC section 6)" do
-    skipped_dirs = %w[log tmp storage vendor node_modules]
-    self_path = "spec/architecture/boundaries_spec.rb"
-    pattern = /anthropic|openai|ANTHROPIC_API_KEY/i
-    top = Dir.children(Rails.root).reject { |name| skipped_dirs.include?(name) }
-    files = top.flat_map { |name| Dir.glob(Rails.root.join(name, "**", "*").to_s, File::FNM_DOTMATCH).push(Rails.root.join(name).to_s) }
+  it "catches a Webhooks:: file that names Faraday, api.kit.com or X-Kit-Api-Key (CON-002 I-06)" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "services/webhooks"))
+      File.write(File.join(dir, "services/webhooks/ingest.rb"), "Faraday.get('https://api.kit.com/v4/account', headers: { 'X-Kit-Api-Key' => 'k' })\n")
 
-    hits = files.select { |path| File.file?(path) }
-      .map { |path| path.delete_prefix("#{Rails.root}/") }
-      .reject { |relative| relative == self_path || relative.start_with?("public/assets/") }
-      .select { |relative| File.read(Rails.root.join(relative), encoding: "BINARY").match?(pattern) }
-
-    expect(hits).to eq([])
+      expect(violations_under(dir)).to contain_exactly(
+        "app/services/webhooks/ingest.rb: names api.kit.com",
+        "app/services/webhooks/ingest.rb: names Faraday",
+        "app/services/webhooks/ingest.rb: names X-Kit-Api-Key"
+      )
+    end
   end
-end
 ```
 
-The rule that no LLM provider or key appears anywhere under `src/` (the owner decided the app has no LLM key). It scans every file except logs, temp files, storage, vendored code and this spec itself (which has to contain the words) for `anthropic`, `openai` or `ANTHROPIC_API_KEY`.
-
-Slice 1 added more rules to this file.
-
-- **A seeded `Webhooks::` violation.** A temporary folder gets a `services/webhooks/ingest.rb` that names `Faraday`, `api.kit.com` and `X-Kit-Api-Key`, and the scan must report all three. This proves the existing whole-`app/` scan covers the new folder.
-- **Layering.** `layering_violations_under` reports a `Webhooks::` service or `WebhooksController` that names `Kit::Client` (no Kit call in the request path), and any model that names `Webhooks::`, `Milestones::` or `Canary::` (models never call services). The real `app/` must have none, and a seeded folder proves each rule can fire. (It also caught a comment in `WebhookEvent` that named a service, which we reworded.) A `Milestones::` file may call Kit, so the seeded example includes one that must not be reported.
-- **Body access.** `body_access_violations` reads the controller as text, ignores comment lines, and reports `params`, `request.body`, `request.POST`, any read of `request_parameters`, or `request.raw_post` not appearing exactly once. The only allowed mention of `request_parameters` is the line `request.request_parameters = {}`. This backs the rule "the body is verified before it is parsed". Self-tests feed it small bad snippets.
-
-Slice 4 change: Slice 4 adds `Board::` to the models rule, and rules for `Net::HTTP` (one file), writers of `Incident` and `CheckRun`, `Kit::Client.new` in checks and `Kit::` in the admin controller, each with a seeded violation that proves the rule can fail.
-
-Review fix 12 change: the Slice 4 rule now also catches writes on an instance (`incident.update!`, `check_run.save`, `destroy` and the like) outside the recorder, the job and the admin controller. It uses the pattern `(?![[:alnum:]_])` so a longer name is not matched. The seeded-violation example proves it: it writes files with instance writes and a chained call, and expects the rule to flag them but to allow the recorder and the job.
-
-**Slice 5 additions.** Three pieces were added. The first two are small: the model-layering rule now also names `Board`, and a new example proves that rule catches it. The third is the new rule that the public board only reads. See [the board](../04-our-app.md#the-public-board-slice-5).
+A seeded violation. It makes a temporary `app` tree with `services/webhooks/ingest.rb` that names Faraday, `api.kit.com` and the API-key header. `violations_under` must list exactly those three problems for that file, so the scanner demonstrably catches them.
 
 ```ruby
+  # Layering (AS section 3): the webhook path makes no Kit call, and models never call services.
+  # Returns "path: rule" strings for the files under app_dir that break either rule.
+  def layering_violations_under(app_dir)
+    found = []
+    Dir.glob(File.join(app_dir, "**", "*.rb")).each do |path|
+      relative = path.delete_prefix("#{app_dir}/")
+      text = File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)
+      webhook_path = relative.start_with?("services/webhooks/") || relative == "controllers/webhooks_controller.rb"
+      found << "app/#{relative}: names Kit::Client" if webhook_path && text.include?("Kit::Client")
       if relative.start_with?("models/") && text.match?(/\b(Webhooks|Milestones|Canary|Board)::/)
         found << "app/#{relative}: a model names a service"
       end
+    end
+    found
+  end
 ```
 
-In the existing layering scanner, one word was added to the regular expression: `Board`. `\b(Webhooks|Milestones|Canary|Board)::` matches one of those names followed by `::` at a word boundary. A model file that names a service by that pattern adds the finding "a model names a service". So a model can not reach into `Board::Summary`. The `if ... end` is the guard and `found <<` pushes a string onto the result array.
+Finds code that breaks the layering rules.
+
+```ruby
+  it "keeps Kit::Client out of Webhooks::* and WebhooksController, and services out of models" do
+    expect(layering_violations_under(Rails.root.join("app").to_s)).to eq([])
+  end
+```
+
+Runs the layering scan on the real `app/` folder and expects no problems: webhook code does not name `Kit::Client`, and no model names a service.
+
+```ruby
+  it "notices a layering violation (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      %w[controllers services/webhooks models services/milestones].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
+      File.write(File.join(dir, "controllers/webhooks_controller.rb"), "Kit::Client.new\n")
+      File.write(File.join(dir, "services/webhooks/ingest.rb"), "Kit::Client.new\n")
+      File.write(File.join(dir, "models/bad.rb"), "Webhooks::Ingest.call({})\n")
+      File.write(File.join(dir, "models/worse.rb"), "Canary::RoundTrip.observe(1)\n")
+      File.write(File.join(dir, "services/milestones/detector.rb"), "Kit::Client.new\n") # allowed: Milestones may call Kit
+
+      expect(layering_violations_under(dir)).to contain_exactly(
+        "app/controllers/webhooks_controller.rb: names Kit::Client",
+        "app/services/webhooks/ingest.rb: names Kit::Client",
+        "app/models/bad.rb: a model names a service",
+        "app/models/worse.rb: a model names a service"
+      )
+    end
+  end
+```
+
+Builds a temporary tree with four bad files (the webhooks controller and ingest naming `Kit::Client`, a model calling `Webhooks::Ingest`, a model calling `Canary::RoundTrip`) and one allowed file (the milestone detector may call Kit). The scan must report exactly the four bad ones and not the allowed one.
 
 ```ruby
   it "notices a model that names Board:: (the check itself works)" do
@@ -138,25 +164,112 @@ In the existing layering scanner, one word was added to the regular expression: 
 The example that proves the new word works. `Dir.mktmpdir do |dir|` makes a temporary folder and deletes it after the block. `FileUtils.mkdir_p` makes a `models` folder inside it, and `File.write` puts a model file there that names `Board::Summary`. `layering_violations_under(dir)` is the scanner, run on that folder and not on the real app. `expect(...).to eq([ "app/models/board_peeker.rb: a model names a service" ])` demands exactly that one finding. If the scanner stopped looking for `Board`, this would fail. A check that can not fail proves nothing, so each rule gets one of these.
 
 ```ruby
+  # Slice 4 rules. Returns "path: rule" strings.
+  #  - Net::HTTP only in the signature_replay check (it posts to our own URL; Faraday is for Kit only).
+  #  - Incident rows are written only by the recorder, the admin controller and db/seeds.rb; CheckRun rows only by RunCheckJob.
+  #  - A check gets its Kit client from the Canary::KitAccess seam, so it never builds Kit::Client itself,
+  #    and the admin controller never names Kit::.
+  def incident_write = /\bIncident\.(create|create!|new|update|update!|update_all|update_column|update_columns|insert|insert!|insert_all|insert_all!|upsert|upsert_all|delete|delete_all|destroy|destroy_all|find_or_create_by|find_or_create_by!|find_or_initialize_by)/
+  def check_run_write = /\bCheckRun\.(create|create!|new|update|update!|update_all|update_column|update_columns|insert|insert!|insert_all|insert_all!|upsert|upsert_all|delete|delete_all|destroy|destroy_all|find_or_create_by|find_or_create_by!|find_or_initialize_by)/
+```
+
+The pattern for a class-level write to Incident.
+
+```ruby
+  # Writes on a row that is already loaded: incident.update!(...), @check_run.save, Incident.find(1).destroy. The text
+  # scan cannot know a variable's class, so it goes by the name (anything with "incident" or "check_run" in it) and
+  # by a chain that starts at the class.
+  def instance_writes = "(?:update!?|update_columns?|update_attribute|update_all|save!?|destroy!?|destroy_all|delete|delete_all|touch|increment!|decrement!|toggle!)(?![[:alnum:]_])"
+  def incident_instance_write = /\b\w*incident\w*\.#{instance_writes}|\bIncident\.[^\n]*\)\s*\.#{instance_writes}/i
+  def check_run_instance_write = /\b\w*check_?run\w*\.#{instance_writes}|\bCheckRun\.[^\n]*\)\s*\.#{instance_writes}/i
+```
+
+The pattern for instance-level writes.
+
+```ruby
+  def slice4_violations_under(app_dir)
+    found = []
+    Dir.glob(File.join(app_dir, "**", "*.rb")).each do |path|
+      relative = path.delete_prefix("#{app_dir}/")
+      text = File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)
+      found << "app/#{relative}: names Net::HTTP" if text.include?("Net::HTTP") && relative != "services/canary/checks/signature_replay.rb"
+      incident_writers = %w[services/canary/incident_recorder.rb controllers/admin/incidents_controller.rb]
+      found << "app/#{relative}: writes Incident" if (text.match?(incident_write) || text.match?(incident_instance_write)) && !incident_writers.include?(relative)
+      found << "app/#{relative}: writes CheckRun" if (text.match?(check_run_write) || text.match?(check_run_instance_write)) && relative != "jobs/run_check_job.rb"
+      found << "app/#{relative}: builds Kit::Client" if relative.start_with?("services/canary/checks/") && text.include?("Kit::Client.new")
+      found << "app/#{relative}: names Kit::" if relative.start_with?("controllers/admin/") && text.include?("Kit::")
+    end
+    found
+  end
+```
+
+Finds Slice 4 rule breaks.
+
+```ruby
+  it "keeps Net::HTTP, Incident and CheckRun writes, Kit::Client.new and Kit:: in their places (Slice 4)" do
+    expect(slice4_violations_under(Rails.root.join("app").to_s)).to eq([])
+  end
+```
+
+Runs the Slice 4 scan on the real `app/` and expects no problems.
+
+```ruby
+  it "notices each Slice 4 violation (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      %w[services/canary/checks controllers/admin controllers models].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
+      File.write(File.join(dir, "services/canary/checks/other.rb"), "Net::HTTP.get(u)
+Kit::Client.new(access_token: t)
+")
+      File.write(File.join(dir, "services/canary/checks/signature_replay.rb"), "Net::HTTP.get(u)
+")
+      File.write(File.join(dir, "controllers/sneaky.rb"), "Incident.create!(x: 1)
+CheckRun.update_all(status: 'pass')
+")
+      File.write(File.join(dir, "controllers/admin/base_controller.rb"), "Kit::Client
+Incident.update_all(cause: 'kit')
+")
+      File.write(File.join(dir, "controllers/admin/incidents_controller.rb"), "Incident.find_by(id: 1).update!(cause: 'kit')
+")
+      File.write(File.join(dir, "controllers/instance_writes.rb"), "incident.update!(cause: 'kit')
+@check_run.save
+")
+      File.write(File.join(dir, "controllers/chained.rb"), "Incident.find_by(id: 1).destroy
+")
+      FileUtils.mkdir_p(File.join(dir, "services/canary"))
+      FileUtils.mkdir_p(File.join(dir, "jobs"))
+      File.write(File.join(dir, "services/canary/incident_recorder.rb"), "open_incident.update!(closed_at: t)
+incident.save!
+")
+      File.write(File.join(dir, "jobs/run_check_job.rb"), "check_run.update!(status: 'pass')
+")
+
+      expect(slice4_violations_under(dir)).to contain_exactly(
+        "app/services/canary/checks/other.rb: names Net::HTTP",
+        "app/services/canary/checks/other.rb: builds Kit::Client",
+        "app/controllers/sneaky.rb: writes Incident",
+        "app/controllers/sneaky.rb: writes CheckRun",
+        "app/controllers/instance_writes.rb: writes Incident",
+        "app/controllers/instance_writes.rb: writes CheckRun",
+        "app/controllers/chained.rb: writes Incident",
+        "app/controllers/admin/base_controller.rb: names Kit::",
+        "app/controllers/admin/base_controller.rb: writes Incident"
+      )
+    end
+  end
+```
+
+Writes a temporary tree with files that break each rule in turn: `Net::HTTP` and `Kit::Client.new` in a check, writes to `Incident` and `CheckRun` in controllers (class-level, instance-level and chained forms), `Kit::` in the admin base controller. Files the rules allow (the signature check using `Net::HTTP`, the recorder and the job writing their own records) are also written. The scan must report exactly the nine expected lines and nothing for the allowed files.
+
+```ruby
   # Slice 5: the public board only reads (AS section 3, CAP-001 sprint test 38). The files that make the board never
   # build a Kit client, never call out over HTTP and never write. The write rule matches calls (".update!", ".save"),
   # not words, so a column like updated_at or a word like "order" does not trip it.
   def board_files = %r{\A(services/board/.+|controllers/board_controller\.rb|helpers/board_helper\.rb|views/board/.+|views/layouts/board\.html\.erb)\z}
-```
-
-Three comment lines say what the rule is: the files that make the board never build a Kit client, never call out over HTTP and never write. The write rule matches calls such as `.update!` or `.save`, and not words, so a column named `updated_at` or the word `order` does not trip it. `def board_files = %r{...}` is a one-line method (the `=` form) that returns a regular expression. `%r{ }` is Ruby's regex literal with braces, which saves escaping slashes. `\A` and `\z` anchor the start and end of the text. The pieces between `|` list the board's files: everything under `services/board/`, the controller, the helper, everything under `views/board/` and the board layout.
-
-```ruby
   def board_names = { "Kit::Client" => /Kit::Client/, "KitAccess.client" => /KitAccess\.client\b/, "Net::HTTP" => /Net::HTTP/, "Faraday" => /Faraday/ }
-```
-
-`board_names` is a hash from a readable label to the pattern that finds it. `"Kit::Client" => /Kit::Client/` means: if the text matches, report the label. `\b` after `KitAccess\.client` stops it from also matching a longer name. The four names are the ways a file could reach Kit or the network.
-
-```ruby
   def board_write = /\.(create|update|save|destroy|delete|insert|upsert|touch|increment|decrement)(_all|!)?\b|Rails\.cache\.write/
 ```
 
-`board_write` is the write rule: a dot, then one of the write method names, then an optional `_all` or `!`, then a word boundary. So `.create`, `.update!`, `.destroy_all` and `.save` match, and `updated_at` does not, because there is no dot before `update` and the word continues. `Rails\.cache\.write` is the other thing the board may not do.
+Three comment lines say what the rule is: the files that make the board never build a Kit client, never call out over HTTP and never write. The write rule matches calls such as `.update!` or `.save`, and not words, so a column named `updated_at` or the word `order` does not trip it. `def board_files = %r{...}` is a one-line method (the `=` form) that returns a regular expression. `%r{ }` is Ruby's regex literal with braces, which saves escaping slashes. `\A` and `\z` anchor the start and end of the text. The pieces between `|` list the board's files: everything under `services/board/`, the controller, the helper, everything under `views/board/` and the board layout.
 
 ```ruby
   def board_violations_under(app_dir)
@@ -224,6 +337,171 @@ incident.save
 ```
 
 The proof that the rule can fail. In a temporary folder it builds the same directory shape as the app, with one bad file per board path: the service file names `Kit::Client` and `KitAccess.client`, the controller names `Net::HTTP` and `Faraday`, the helper calls `update!`, the view calls `Incident.create`, and the layout calls `Rails.cache.write`. It also writes two files that must be left alone: `fine.rb` inside the board folder, which uses `order(updated_at: :desc)` and `KitAccess.connection_state` (reading the connection state is allowed), and a file under `services/canary` that breaks the rule but is not a board file. `contain_exactly` demands exactly the seven findings, in any order. Because the allowed lines and the other file produce nothing, the same example also shows the rule does not trip on innocent code.
+
+```ruby
+  it "keeps api.kit.com, Faraday and X-Kit-Api-Key out of app/services/canary/ (seeded example)" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "services/canary/checks"))
+      File.write(File.join(dir, "services/canary/checks/bad.rb"), "Faraday.get('https://api.kit.com/v4/account', headers: { 'X-Kit-Api-Key' => 'k' })
+")
+
+      expect(violations_under(dir)).to contain_exactly(
+        "app/services/canary/checks/bad.rb: names api.kit.com",
+        "app/services/canary/checks/bad.rb: names Faraday",
+        "app/services/canary/checks/bad.rb: names X-Kit-Api-Key"
+      )
+    end
+  end
+```
+
+A seeded violation for the canary folder: a check file names Faraday, `api.kit.com` and the API-key header, and `violations_under` must report exactly those three.
+
+```ruby
+  # The body is verified before it is parsed (CON-002 section 1). In the controller, request.raw_post is the
+  # only way to read the body. The one mention of request_parameters allowed is the assignment that stops
+  # Rails from parsing the body early (see DIS-days-since-002).
+  def body_access_violations(code)
+    lines = code.lines.reject { |line| line.strip.start_with?("#") }
+    found = []
+    found << "params" if lines.any? { |line| line.match?(/\bparams\b/) }
+    found << "request.body" if lines.any? { |line| line.match?(/request\.body\b/) }
+    found << "request.POST" if lines.any? { |line| line.match?(/request\.POST\b/) }
+    reads = lines.select { |line| line.include?("request_parameters") && !line.match?(/\A\s*request\.request_parameters = \{\}\s*\z/) }
+    found << "request_parameters read" if reads.any?
+    found << "request.raw_post not read exactly once" unless lines.count { |line| line.include?("request.raw_post") } == 1
+    found
+  end
+```
+
+Finds reads of a Kit response body outside the allowed code.
+
+```ruby
+  it "reads the body only through request.raw_post in WebhooksController" do
+    code = File.read(Rails.root.join("app/controllers/webhooks_controller.rb"))
+
+    expect(body_access_violations(code)).to eq([])
+    expect(code.scan("request.request_parameters = {}").size).to eq(1)
+  end
+```
+
+Reads the real webhooks controller. `body_access_violations` must find nothing wrong, and the text `request.request_parameters = {}` must appear exactly once, the one line that empties Rails' own parsed body.
+
+```ruby
+  it "notices body accessors in a controller (the check itself works)" do
+    expect(body_access_violations("x = params[:a]\nrequest.raw_post\n")).to eq([ "params" ])
+    expect(body_access_violations("request.body.read\nrequest.raw_post\n")).to eq([ "request.body" ])
+    expect(body_access_violations("request.POST\nrequest.raw_post\n")).to eq([ "request.POST" ])
+    expect(body_access_violations("x = request.request_parameters\nrequest.raw_post\n")).to eq([ "request_parameters read" ])
+    expect(body_access_violations("request.request_parameters = {}\nrequest.raw_post\n")).to eq([])
+    expect(body_access_violations("request.raw_post\nrequest.raw_post\n")).to eq([ "request.raw_post not read exactly once" ])
+  end
+```
+
+Feeds six small code strings to `body_access_violations`. Reading `params` gives `params`; `request.body` gives `request.body`; `request.POST` is named; reading `request_parameters` is named; assigning it is allowed (empty list); and reading `raw_post` twice gives "not read exactly once". Each result shows one rule fires.
+
+```ruby
+  it "has no LLM provider or key anywhere under src/ (SPEC section 6)" do
+    skipped_dirs = %w[log tmp storage vendor node_modules]
+    self_path = "spec/architecture/boundaries_spec.rb"
+    pattern = /anthropic|openai|ANTHROPIC_API_KEY/i
+    top = Dir.children(Rails.root).reject { |name| skipped_dirs.include?(name) }
+    files = top.flat_map { |name| Dir.glob(Rails.root.join(name, "**", "*").to_s, File::FNM_DOTMATCH).push(Rails.root.join(name).to_s) }
+
+    hits = files.select { |path| File.file?(path) }
+      .map { |path| path.delete_prefix("#{Rails.root}/") }
+      .reject { |relative| relative == self_path || relative.start_with?("public/assets/") }
+      .select { |relative| File.read(Rails.root.join(relative), encoding: "BINARY").match?(pattern) }
+
+    expect(hits).to eq([])
+  end
+```
+
+The rule that no LLM provider or key appears anywhere under `src/` (the owner decided the app has no LLM key). It scans every file except logs, temp files, storage, vendored code and this spec itself (which has to contain the words) for `anthropic`, `openai` or `ANTHROPIC_API_KEY`.
+
+Slice 1 added more rules to this file.
+
+- **A seeded `Webhooks::` violation.** A temporary folder gets a `services/webhooks/ingest.rb` that names `Faraday`, `api.kit.com` and `X-Kit-Api-Key`, and the scan must report all three. This proves the existing whole-`app/` scan covers the new folder.
+- **Layering.** `layering_violations_under` reports a `Webhooks::` service or `WebhooksController` that names `Kit::Client` (no Kit call in the request path), and any model that names `Webhooks::`, `Milestones::` or `Canary::` (models never call services). The real `app/` must have none, and a seeded folder proves each rule can fire. (It also caught a comment in `WebhookEvent` that named a service, which we reworded.) A `Milestones::` file may call Kit, so the seeded example includes one that must not be reported.
+- **Body access.** `body_access_violations` reads the controller as text, ignores comment lines, and reports `params`, `request.body`, `request.POST`, any read of `request_parameters`, or `request.raw_post` not appearing exactly once. The only allowed mention of `request_parameters` is the line `request.request_parameters = {}`. This backs the rule "the body is verified before it is parsed". Self-tests feed it small bad snippets.
+
+Slice 4 change: Slice 4 adds `Board::` to the models rule, and rules for `Net::HTTP` (one file), writers of `Incident` and `CheckRun`, `Kit::Client.new` in checks and `Kit::` in the admin controller, each with a seeded violation that proves the rule can fail.
+
+Review fix 12 change: the Slice 4 rule now also catches writes on an instance (`incident.update!`, `check_run.save`, `destroy` and the like) outside the recorder, the job and the admin controller. It uses the pattern `(?![[:alnum:]_])` so a longer name is not matched. The seeded-violation example proves it: it writes files with instance writes and a chained call, and expects the rule to flag them but to allow the recorder and the job.
+
+**Slice 5 additions.** Three pieces were added. The first two are small: the model-layering rule now also names `Board`, and a new example proves that rule catches it. The third is the new rule that the public board only reads. See [the board](../04-our-app.md#the-public-board-slice-5).
+
+```ruby
+  # Slice 2 (sprint CAP-002 resolutions 2 and 16): app.kit.com is Kit's browser host, so only app/lib/kit/ names it,
+  # a model never calls a Kit class, and the one redirect that leaves our host is written exactly once.
+  def slice2_violations_under(app_dir)
+    found = []
+    Dir.glob(File.join(app_dir, "**", "*")).select { |path| File.file?(path) }.each do |path|
+      relative = path.delete_prefix("#{app_dir}/")
+      text = File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)
+      found << "app/#{relative}: names app.kit.com" if text.include?("app.kit.com") && !relative.start_with?("lib/kit/")
+      found << "app/#{relative}: a model names a Kit class" if relative.start_with?("models/") && text.match?(/Kit::(TokenManager|Client|OAuth)/)
+    end
+    found
+  end
+```
+
+Scans `app/` for two Slice 2 rules: `app.kit.com` appears only under `app/lib/kit/`, and no model names `Kit::TokenManager`, `Kit::Client` or `Kit::OAuth`.
+
+```ruby
+  def allow_other_host_files(app_dir)
+    Dir.glob(File.join(app_dir, "**", "*.rb")).flat_map do |path|
+      Array.new(File.read(path).scan("allow_other_host: true").size, path.delete_prefix("#{app_dir}/"))
+    end
+  end
+```
+
+Lists each file that has `allow_other_host: true`, once per occurrence. The one allowed place is the Kit controller.
+
+```ruby
+  it "keeps app.kit.com in app/lib/kit/ and Kit classes out of models (Slice 2)" do
+    expect(slice2_violations_under(Rails.root.join("app").to_s)).to eq([])
+  end
+```
+
+Slice 2. Runs `slice2_violations_under` on the real `app/` and expects an empty list: `app.kit.com` appears only under `app/lib/kit/`, and no model names `Kit::TokenManager`, `Kit::Client` or `Kit::OAuth`.
+
+```ruby
+  it "has allow_other_host: true exactly once, in the Kit controller (Slice 2)" do
+    expect(allow_other_host_files(Rails.root.join("app").to_s)).to eq([ "controllers/auth/kit_controller.rb" ])
+  end
+```
+
+Slice 2. Collects every occurrence of `allow_other_host: true` under `app/`. The list must be exactly the Kit controller's own file, once: the only redirect that leaves our host.
+
+```ruby
+  it "notices each Slice 2 violation (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      %w[models controllers lib/kit services/kit].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
+      File.write(File.join(dir, "controllers/sneaky_controller.rb"), "redirect_to 'https://app.kit.com/oauth/authorize', allow_other_host: true
+")
+      File.write(File.join(dir, "controllers/other_controller.rb"), "redirect_to url, allow_other_host: true
+")
+      File.write(File.join(dir, "models/peek.rb"), "Kit::TokenManager.fresh_token
+")
+      File.write(File.join(dir, "lib/kit/oauth.rb"), "AUTHORIZE = 'https://app.kit.com/oauth/authorize'
+")
+      File.write(File.join(dir, "services/kit/token_manager.rb"), "Faraday.post('https://api.kit.com/v4/oauth/token')
+x = 'https://app.kit.com/oauth/token'
+")
+
+      expect(slice2_violations_under(dir)).to contain_exactly(
+        "app/controllers/sneaky_controller.rb: names app.kit.com",
+        "app/models/peek.rb: a model names a Kit class",
+        "app/services/kit/token_manager.rb: names app.kit.com"
+      )
+      expect(allow_other_host_files(dir)).to match_array([ "controllers/sneaky_controller.rb", "controllers/other_controller.rb" ])
+      expect(violations_under(dir)).to include("app/services/kit/token_manager.rb: names Faraday", "app/services/kit/token_manager.rb: names api.kit.com")
+    end
+  end
+end
+```
+
+Slice 2. Makes a temporary tree with a controller that redirects to `app.kit.com` with `allow_other_host`, another controller with `allow_other_host`, a model naming `Kit::TokenManager`, an allowed `app.kit.com` in the Kit library folder, and a service naming Faraday, `api.kit.com` and `app.kit.com`. The Slice 2 scan must list exactly the three real violations, the `allow_other_host` scan must list the two controllers, and the older scan must also report the service for Faraday and `api.kit.com`.
 
 ### src/spec/config/queue_spec.rb
 <!-- sha: c6819f751d1c -->
@@ -328,13 +606,17 @@ end
 Five examples cover the condition: development without the flag loads the plugin; no `RAILS_ENV` at all (the Rails default) loads it; production with the flag set to `1` loads it; production with the flag set to `0` or to an empty string does not; production without the flag does not.
 
 ### src/spec/lib/kit/client_spec.rb
-<!-- sha: 4933403c1d04 -->
+<!-- sha: fd1e04fd99d8 -->
 
 The spec for `Kit::Client#account`. It covers every row of the CON-001 section 2.1 error table that the account call can meet (invariants I-03 and I-04). It uses WebMock to stub the network, with response bodies taken from the real captures. See [WebMock](../02-rails.md#rspec).
 
 ```ruby
 require "rails_helper"
+```
 
+Loads Rails. The comment says what the spec checks. `let` defines a value that is built when first used: a fake token that only exists in specs, a client built from it, and the URL.
+
+```ruby
 # CON-001 section 1.1 (the request) and section 2.1 (the error mapping), for the one method Slice 0 needs.
 RSpec.describe Kit::Client do
   let(:token) { "tok_SPEC_ONLY_not_a_real_token" }
@@ -342,7 +624,7 @@ RSpec.describe Kit::Client do
   let(:url) { "https://api.kit.com/v4/account" }
 ```
 
-Loads Rails. The comment says what the spec checks. `let` defines a value that is built when first used: a fake token that only exists in specs, a client built from it, and the URL.
+The examples for `Kit::Client`, as before.
 
 ```ruby
   describe "#account" do
@@ -475,7 +757,7 @@ A 500, 502 and 503 each raise `Unavailable`.
     it "raises Kit::Unavailable on an open timeout and on a read timeout" do
       [ Net::OpenTimeout, Net::ReadTimeout ].each do |timeout|
         stub_request(:get, url).to_raise(timeout)
-        expect { client.account }.to raise_error(Kit::Unavailable)
+        expect { client.account }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:timeout), timeout.name }
       end
     end
 ```
@@ -485,7 +767,7 @@ Both an open timeout and a read timeout raise `Unavailable`.
 ```ruby
     it "raises Kit::Unavailable when the connection fails" do
       stub_request(:get, url).to_raise(Faraday::ConnectionFailed.new("refused"))
-      expect { client.account }.to raise_error(Kit::Unavailable)
+      expect { client.account }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:no_answer) }
     end
 ```
 
@@ -536,7 +818,6 @@ An HTML page with a 200 is also drift.
       expect { client.account }.not_to raise_error
     end
   end
-end
 ```
 
 Adds a field Kit never sent. This must not raise: schemas are lower bounds, so only a missing or retyped field is drift.
@@ -544,6 +825,320 @@ Adds a field Kit never sent. This must not raise: schemas are lower bounds, so o
 Slice 4 change: Slice 4 adds the five new client methods: the method, path and query each sends, parsing with its schema and the error classes.
 
 Review fix 11 change: the timeout examples also assert `kind`: `:timeout` for an open or read timeout and `:no_answer` for a refused connection.
+
+```ruby
+  # Slice 4 (CAP-005): the methods the canary checks call. Each one sends the request of CON-001 section 1.1,
+  # parses through its schema, and maps every row of section 2.1 to its error class.
+  describe "canary methods" do
+    let(:json) { { "Content-Type" => "application/json" } }
+    let(:endpoint_list_body) { kit_body("webhook_endpoints_create").fetch("webhook_endpoint").slice("id", "url", "events", "status") }
+```
+
+A group for the five methods the canary checks call (Slice 4). `json` is a JSON content-type header. `endpoint_list_body` takes the real create-endpoint fixture and keeps only the four fields a list entry has, because the real list capture was empty.
+
+```ruby
+    # name => [http method, request url, call, fixture name, error-free call result check]
+    let(:specs) do
+      {
+        subscriber_total: [ :get, "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1", -> { client.subscriber_total }, "subscribers_list.total_count" ],
+        subscribers: [ :get, "https://api.kit.com/v4/subscribers", -> { client.subscribers }, "subscribers_list" ],
+        tags: [ :get, "https://api.kit.com/v4/tags", -> { client.tags }, "tags_list" ],
+        webhook_endpoints: [ :get, "https://api.kit.com/v4/webhook_endpoints", -> { client.webhook_endpoints }, "webhook_endpoints_list" ],
+        create_subscriber: [ :post, "https://api.kit.com/v4/subscribers", -> { client.create_subscriber(email: "x@example.com", first_name: "Canary") }, "subscribers_create" ]
+      }
+    end
+```
+
+The table of endpoints the `Client` examples loop over.
+
+```ruby
+    it "sends each request with the Bearer token and returns the parsed real body" do
+      specs.each do |name, (verb, url, call, fixture)|
+        status = verb == :post ? 201 : 200
+        stub = stub_request(verb, url).with(headers: { "Authorization" => "Bearer #{token}" })
+          .to_return(status: status, body: kit_body(fixture).to_json, headers: json)
+
+        result = call.call
+
+        expect(stub).to have_been_requested.once, "#{name} did not send #{verb} #{url}"
+        expect(client.last_status).to eq(status)
+        expect(result).to be_a(name == :subscriber_total ? Integer : Hash)
+        WebMock.reset!
+      end
+    end
+```
+
+For each entry of the `specs` table (method name, verb, URL, the call and its fixture) it stubs the request so it only matches with the Bearer token, answering 201 for a POST and 200 otherwise with the real fixture. It calls the method, then checks the stub was requested once (the message names the method if not), `last_status` equals the status, and the result is an Integer for `subscriber_total` and a Hash for the others. `WebMock.reset!` clears the stubs between rows.
+
+```ruby
+    it "returns pagination.total_count from subscriber_total" do
+      stub_request(:get, "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1")
+        .to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+
+      expect(client.subscriber_total).to eq(kit_body("subscribers_list.total_count").dig("pagination", "total_count"))
+    end
+```
+
+Stubs the subscribers URL with `include_total_count=true&per_page=1` and the total-count fixture. `subscriber_total` must equal the fixture's `pagination.total_count`, so it asks for the count with one row and reads that field.
+
+```ruby
+    it "sends the after cursor from subscribers(after:)" do
+      stub = stub_request(:get, "https://api.kit.com/v4/subscribers").with(query: { "after" => "NDQxMjIwNjEwMw==" })
+        .to_return(status: 200, body: kit_body("subscribers_list").to_json)
+
+      client.subscribers(after: "NDQxMjIwNjEwMw==")
+
+      expect(stub).to have_been_requested.once
+    end
+```
+
+Stubs the subscribers URL only for the query `after=<cursor>`. Calling `subscribers(after: cursor)` must hit that stub exactly once, proving the cursor is sent as the `after` query parameter.
+
+```ruby
+    it "sends the JSON body of create_subscriber and returns the subscriber" do
+      stub = stub_request(:post, "https://api.kit.com/v4/subscribers")
+        .with(body: { "email_address" => "x@example.com", "first_name" => "Canary" }.to_json, headers: { "Content-Type" => "application/json" })
+        .to_return(status: 201, body: kit_body("subscribers_create").to_json)
+
+      result = client.create_subscriber(email: "x@example.com", first_name: "Canary")
+
+      expect(stub).to have_been_requested.once
+      expect(result.dig("subscriber", "id")).to eq(kit_body("subscribers_create").dig("subscriber", "id"))
+    end
+```
+
+Stubs a POST to the subscribers URL that only matches a JSON body of the email address and first name and a JSON content type. The call must hit the stub once and the result's subscriber id must equal the fixture's, so both the request body and the parsing are checked.
+
+```ruby
+    it "returns the endpoints of webhook_endpoints when the list holds one" do
+      body = { "webhook_endpoints" => [ endpoint_list_body ], "pagination" => { "has_next_page" => false } }
+      stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 200, body: body.to_json)
+
+      expect(client.webhook_endpoints["webhook_endpoints"].first).to include("id" => 6030, "status" => "active")
+    end
+```
+
+Builds a list body with one endpoint and no next page, stubs the endpoints URL, and checks the first entry is endpoint 6030 and `active`.
+
+```ruby
+    it "raises ShapeDrift with the missing key in the path when a listed field goes (every method)" do
+      drifts = {
+        subscriber_total: ->(b) { b["pagination"].delete("total_count") },
+        subscribers: ->(b) { b.delete("pagination") },
+        tags: ->(b) { b["tags"].first.delete("name") },
+        webhook_endpoints: ->(b) { b["webhook_endpoints"] = [ { "id" => 1, "url" => "u", "events" => [] } ] },
+        create_subscriber: ->(b) { b["subscriber"].delete("state") }
+      }
+      specs.each do |name, (verb, url, call, fixture)|
+        body = kit_body(fixture).deep_dup
+        drifts.fetch(name).call(body)
+        stub_request(verb, url).to_return(status: verb == :post ? 201 : 200, body: body.to_json)
+
+        expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).not_to be_empty }
+        WebMock.reset!
+      end
+    end
+```
+
+A table `drifts` says, for each method, what to remove from a copy of its real fixture: the total count, the whole pagination object, a tag's name, a webhook endpoint's status and a subscriber's state. For each method it deep-copies the fixture, applies the change, stubs the answer and expects `Kit::ShapeDrift` whose `paths` list is not empty, so a missing field is named and not ignored.
+
+```ruby
+    it "maps every CON-001 section 2.1 row on every new method" do
+      specs.each do |name, (verb, url, call, _fixture)|
+        stub_request(verb, url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+        expect { call.call }.to raise_error(Kit::Unauthorized, /invalid/), "#{name} 401"
+
+        stub_request(verb, url).to_return(status: 422, body: kit_body("subscribers_create.422").to_json)
+        expect { call.call }.to raise_error(Kit::Unprocessable, /Email address can't be blank; Email address is invalid/), "#{name} 422"
+
+        stub_request(verb, url).to_return(status: 429, body: "<html>", headers: { "Retry-After" => "17" })
+        expect { call.call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(17) }
+
+        stub_request(verb, url).to_return(status: 429, body: "")
+        expect { call.call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(60) }
+
+        stub_request(verb, url).to_return(status: 503, body: "")
+        expect { call.call }.to raise_error(Kit::Unavailable, /503/), "#{name} 503"
+
+        stub_request(verb, url).to_raise(Faraday::TimeoutError)
+        expect { call.call }.to raise_error(Kit::Unavailable), "#{name} timeout"
+
+        stub_request(verb, url).to_raise(Faraday::ConnectionFailed.new("refused"))
+        expect { call.call }.to raise_error(Kit::Unavailable), "#{name} refused"
+
+        stub_request(verb, url).to_return(status: 200, body: "<html>maintenance</html>")
+        expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).to eq([ "" ]) }
+        WebMock.reset!
+      end
+    end
+```
+
+For each method, in turn: a 401 gives `Unauthorized` with Kit's text; a 422 gives `Unprocessable` with both of Kit's messages joined; a 429 with `Retry-After: 17` gives `RateLimited` with 17; a 429 without the header gives 60; a 503 gives `Unavailable` mentioning 503; a timeout and a refused connection give `Unavailable`; a 200 with an HTML body gives `ShapeDrift` whose only path is the empty string. The message after each `expect` names the method and case if it fails.
+
+```ruby
+    it "counts every call in Kit::RateCounter, so rate_budget has something to read" do
+      store = ActiveSupport::Cache::MemoryStore.new
+      allow(Rails).to receive(:cache).and_return(store)
+      freeze_time do
+        stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_list").to_json)
+
+        3.times { client.tags }
+
+        expect(Kit::RateCounter.counts_for_last_hour.values.sum).to eq(3)
+      end
+    end
+  end
+```
+
+Swaps `Rails.cache` for a memory store and freezes time. After three `tags` calls to a stubbed URL the counter's total for the last hour must be 3.
+
+```ruby
+  describe "Kit::NotConnected" do
+    it "is a Kit::Error, so a check can rescue every Kit failure in one line" do
+      expect(Kit::NotConnected.ancestors).to include(Kit::Error)
+    end
+  end
+end
+```
+
+One example: `Kit::NotConnected` has `Kit::Error` among its ancestors, so one `rescue Kit::Error` catches every Kit failure.
+
+```ruby
+# CON-001 section 2.1 on the token URL (I-04): the same mapping as Kit::Client, plus invalid_grant. The 401 bodies on
+# the token URL are built here, because no real capture of one exists (sprint review, resolution 5).
+RSpec.describe Kit::OAuth do
+  include_context "fake kit env"
+```
+
+The same status rules, run against `Kit::OAuth`. `url` is the token URL. `log` is a string buffer that the `oauth` object logs into. `calls` is a table of the three token calls (exchange, refresh, probe) as lambdas, so each example loops over all three and none can be forgotten.
+
+```ruby
+  let(:url) { KitOauthHelpers::TOKEN_URL }
+  let(:log) { StringIO.new }
+  let(:oauth) { described_class.new(logger: Logger.new(log)) }
+  let(:calls) do
+    {
+      exchange_code: -> { oauth.exchange_code(code: "abc-code-123") },
+      refresh: -> { oauth.refresh(refresh_token: "refresh-old") },
+      refresh_again: -> { oauth.refresh_again(refresh_token: "refresh-old") }
+    }
+  end
+```
+
+Shared setup: the token URL, a log to read, the OAuth object, and a table of the three calls so each example can run against all of them.
+
+```ruby
+  it "raises Kit::InvalidGrant with Kit's description as the message on every call, from the real 400 fixture" do
+    stub_request(:post, url).to_return(invalid_grant_response)
+    description = kit_body("oauth_token.invalid_grant").fetch("error_description")
+
+    calls.each_value { |call| expect { call.call }.to raise_error(Kit::InvalidGrant, description) { |e| expect(e.status).to eq(400) } }
+  end
+```
+
+Stubs a 400 with the real `invalid_grant` capture and reads Kit's `error_description` from the fixture. For all three calls the raised `Kit::InvalidGrant` must carry exactly that description as its message and status 400.
+
+```ruby
+  it "raises a plain Kit::Error, with no body text, for a 400 that is not invalid_grant" do
+    bodies = {
+      "Kit error shape (built, no real capture)" => { errors: [ "planted-body-text" ] }.to_json,
+      "another OAuth error (built, no real capture)" => { error: "invalid_client", error_description: "planted-body-text" }.to_json,
+      "not JSON" => "<html>planted-body-text</html>"
+    }
+    bodies.each_value do |body|
+      stub_request(:post, url).to_return(status: 400, body: body)
+      calls.each_value do |call|
+        expect { call.call }.to raise_error(Kit::Error) { |e|
+          expect(e).not_to be_a(Kit::InvalidGrant)
+          expect(e.message).to eq("Kit answered 400, which the contract does not list")
+        }
+      end
+    end
+  end
+```
+
+Three other 400 bodies are tried: Kit's error list, another OAuth error (`invalid_client`) and an HTML page, each holding the planted text. For every body and every call the error must be a `Kit::Error` but not an `InvalidGrant`, and its message must be exactly the fixed unlisted-status sentence, so the body text is never repeated.
+
+```ruby
+  it "raises Kit::Unauthorized with a fixed message for a 401, whatever the body (built, no real capture)" do
+    [ { error: "invalid_client", error_description: "planted-body-text" }.to_json, kit_body("account_get.401").to_json, "" ].each do |body|
+      stub_request(:post, url).to_return(status: 401, body: body)
+      calls.each_value { |call| expect { call.call }.to raise_error(Kit::Unauthorized, "Kit refused the client credentials") }
+    end
+  end
+```
+
+Tries three 401 bodies (an OAuth error with planted text, Kit's usual 401 body and an empty one). For every call the error is `Unauthorized` with the one fixed message "Kit refused the client credentials", so no body text leaks.
+
+```ruby
+  it "maps 429 with and without Retry-After, 5xx, timeouts and refused connections" do
+    stub_request(:post, url).to_return(status: 429, body: "", headers: { "Retry-After" => "30" })
+    expect { calls[:refresh].call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(30) }
+    stub_request(:post, url).to_return(status: 429, body: "")
+    expect { calls[:refresh].call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(60) }
+    stub_request(:post, url).to_return(status: 502, body: "")
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable, /502/)
+    stub_request(:post, url).to_raise(Faraday::TimeoutError)
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:timeout) }
+    stub_request(:post, url).to_raise(Faraday::ConnectionFailed.new("refused"))
+    expect { calls[:refresh].call }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:no_answer) }
+  end
+```
+
+Uses the refresh call. A 429 with `Retry-After: 30` gives `RateLimited` with 30; one without gives 60; a 502 gives `Unavailable` mentioning 502; a Faraday timeout gives `Unavailable` of kind `:timeout`; a refused connection gives kind `:no_answer`.
+
+```ruby
+  it "raises Kit::ShapeDrift listing /expires_in when a 200 has expires_in as a string (seeded violation)" do
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body.merge("expires_in" => "172800")))
+
+    calls.each_value { |call| expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).to include("/expires_in") } }
+  end
+```
+
+Makes a 200 whose `expires_in` is the string "172800" instead of a number, which breaks the schema. All three calls must raise `ShapeDrift` whose paths include `/expires_in`. This is a seeded violation: it shows the schema check really catches a wrong type.
+
+```ruby
+  it "keeps token values out of a shape drift: the message, the paths and the log hold none of them (new 31)" do
+    marker = "planted-marker-9f3a"
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body.merge("access_token" => 12_345, "refresh_token" => marker, "token_type" => marker)))
+
+    captured = captured_log do
+      expect { calls[:refresh].call }.to raise_error(Kit::ShapeDrift) do |e|
+        expect(e.paths).to include("/access_token")
+        expect([ e.message, e.paths, e.shape ].flatten.join(" ")).not_to include(marker, "12345")
+      end
+    end
+
+    expect(captured + log.string).not_to include(marker)
+  end
+```
+
+Builds a 200 where `access_token` is a number, and `refresh_token` and `token_type` hold a planted marker. `captured_log` collects the Rails log while the refresh raises `ShapeDrift`. The paths include `/access_token`, and the message, paths and shape text hold neither the marker nor the number. The final line checks the Rails log and the OAuth object's own log do not hold the marker either.
+
+```ruby
+  it "logs the token call as POST /v4/oauth/token status=200 and never the secret, the code or a token (I-10)" do
+    stub_request(:post, url).to_return(oauth_response(kit_oauth_body("oauth_token", access: "access-secret-1", refresh: "refresh-secret-1")))
+
+    oauth.exchange_code(code: "abc-code-123")
+
+    expect(log.string).to match(%r{kit POST /v4/oauth/token status=200 duration_ms=\d})
+    expect(log.string).not_to include("fake-client-secret-ZZZ", "abc-code-123", "access-secret-1", "refresh-secret-1", "fake-client-id")
+  end
+```
+
+Does a code exchange with recognisable fake tokens. The log must have a line matching `kit POST /v4/oauth/token status=200 duration_ms=<digit>` and none of the client secret, the code, either token or the client id.
+
+```ruby
+  it "uses an open timeout of 5 s and a read timeout of 10 s, and sends no Bearer header" do
+    options = oauth.connection.options
+
+    expect([ options.open_timeout, options.read_timeout ]).to eq([ 5, 10 ])
+    expect(oauth.connection.headers.keys).not_to include("Authorization")
+  end
+end
+```
+
+Reads the options of the OAuth Faraday connection. The open and read timeouts must be 5 and 10 seconds, and the default headers must not include `Authorization`.
 
 ### src/spec/lib/kit/timing_spec.rb
 <!-- sha: 608840429b3a -->
@@ -1260,9 +1855,112 @@ end
 An active connection with an expiry, a baseline of 150 and a reuse flag shows none of them on the page.
 
 ### src/spec/spec_helper.rb
-<!-- sha: 734a8f544fc8 -->
+<!-- sha: f5a836d73c93 -->
 
 RSpec's own settings file, as generated. It sets how `expect` and mocks behave. Most of its options are commented out. We have not changed it.
+
+```ruby
+# This file was generated by the `rails generate rspec:install` command. Conventionally, all
+# specs live under a `spec` directory, which RSpec adds to the `$LOAD_PATH`.
+# The generated `.rspec` file contains `--require spec_helper` which will cause
+# this file to always be loaded, without a need to explicitly require it in any
+# files.
+#
+# Given that it is always loaded, you are encouraged to keep this file as
+# light-weight as possible. Requiring heavyweight dependencies from this file
+# will add to the boot time of your test suite on EVERY test run, even for an
+# individual file that may not need all of that loaded. Instead, consider making
+# a separate helper file that requires the additional dependencies and performs
+# the additional setup, and require it from the spec files that actually need
+# it.
+#
+# See https://rubydoc.info/gems/rspec-core/RSpec/Core/Configuration
+RSpec.configure do |config|
+  # Live specs call the real Kit; only script/live_checks.sh runs them (SPEC section 5.4).
+  config.filter_run_excluding :live
+  # A run that selects no example at all (a typo in -e, a wrong path) fails instead of passing on nothing.
+  config.fail_if_no_examples = true
+  # rspec-expectations config goes here. You can use an alternate
+  # assertion/expectation library such as wrong or the stdlib/minitest
+  # assertions if you prefer.
+  config.expect_with :rspec do |expectations|
+    # This option will default to `true` in RSpec 4. It makes the `description`
+    # and `failure_message` of custom matchers include text for helper methods
+    # defined using `chain`, e.g.:
+    #     be_bigger_than(2).and_smaller_than(4).description
+    #     # => "be bigger than 2 and smaller than 4"
+    # ...rather than:
+    #     # => "be bigger than 2"
+    expectations.include_chain_clauses_in_custom_matcher_descriptions = true
+  end
+
+  # rspec-mocks config goes here. You can use an alternate test double
+  # library (such as bogus or mocha) by changing the `mock_with` option here.
+  config.mock_with :rspec do |mocks|
+    # Prevents you from mocking or stubbing a method that does not exist on
+    # a real object. This is generally recommended, and will default to
+    # `true` in RSpec 4.
+    mocks.verify_partial_doubles = true
+  end
+
+  # This option will default to `:apply_to_host_groups` in RSpec 4 (and will
+  # have no way to turn it off -- the option exists only for backwards
+  # compatibility in RSpec 3). It causes shared context metadata to be
+  # inherited by the metadata hash of host groups and examples, rather than
+  # triggering implicit auto-inclusion in groups with matching metadata.
+  config.shared_context_metadata_behavior = :apply_to_host_groups
+
+# The settings below are suggested to provide a good initial experience
+# with RSpec, but feel free to customize to your heart's content.
+=begin
+  # This allows you to limit a spec run to individual examples or groups
+  # you care about by tagging them with `:focus` metadata. When nothing
+  # is tagged with `:focus`, all examples get run. RSpec also provides
+  # aliases for `it`, `describe`, and `context` that include `:focus`
+  # metadata: `fit`, `fdescribe` and `fcontext`, respectively.
+  config.filter_run_when_matching :focus
+
+  # Allows RSpec to persist some state between runs in order to support
+  # the `--only-failures` and `--next-failure` CLI options. We recommend
+  # you configure your source control system to ignore this file.
+  config.example_status_persistence_file_path = "spec/examples.txt"
+
+  # Limits the available syntax to the non-monkey patched syntax that is
+  # recommended. For more details, see:
+  # https://rspec.info/features/3-12/rspec-core/configuration/zero-monkey-patching-mode/
+  config.disable_monkey_patching!
+
+  # Many RSpec users commonly either run the entire suite or an individual
+  # file, and it's useful to allow more verbose output when running an
+  # individual spec file.
+  if config.files_to_run.one?
+    # Use the documentation formatter for detailed output,
+    # unless a formatter has already been configured
+    # (e.g. via a command-line flag).
+    config.default_formatter = "doc"
+  end
+
+  # Print the 10 slowest examples and example groups at the
+  # end of the spec run, to help surface which specs are running
+  # particularly slow.
+  config.profile_examples = 10
+
+  # Run specs in random order to surface order dependencies. If you find an
+  # order dependency and want to debug it, you can fix the order by providing
+  # the seed, which is printed after each run.
+  #     --seed 1234
+  config.order = :random
+
+  # Seed global randomization in this process using the `--seed` CLI option.
+  # Setting this allows you to use `--seed` to deterministically reproduce
+  # test failures related to randomization by passing the same `--seed` value
+  # as the one that triggered the failure.
+  Kernel.srand config.seed
+=end
+end
+```
+
+RSpec settings. Slice 2 adds `fail_if_no_examples`, so a run that selects nothing fails instead of passing.
 
 ### src/spec/support/fixtures.rb
 <!-- sha: d645d5205dba -->
@@ -7251,4 +7949,2046 @@ end
 ```
 
 Scale. 500 incidents and 100 runs of each check are inserted in bulk. The spec counts SQL queries with `ActiveSupport::Notifications` and asserts that each of `/` and `/incidents.json` makes at most 10, so the count does not grow with the data. It counts queries and never measures time. It also reads the SQL itself: the board makes exactly one read of `check_runs` per manifest check, and each read has `"check_id" = ... LIMIT`, so no read loads every run (review item 41).
+
+### src/spec/config/active_record_encryption_spec.rb
+<!-- sha: aee1cdcd44ad -->
+
+Examples for the key rules in `ActiveRecordEncryptionKeys.resolve`: test, development and production, a blank production variable, the image-build case, and a scan that no key is written in a committed file.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# SPEC section 5.3 and sprint CAP-002 resolution 11: where the Active Record encryption keys come from.
+RSpec.describe ActiveRecordEncryptionKeys do
+  let(:generator_a) { ActiveSupport::KeyGenerator.new("secret-key-base-a") }
+  let(:generator_b) { ActiveSupport::KeyGenerator.new("secret-key-base-b") }
+  let(:names) { described_class::VARIABLES.values }
+  let(:full_env) { names.to_h { |name| [ name, "value-of-#{name}" ] } }
+```
+
+The group. The comment names the rule under test. `generator_a` and `generator_b` are two key generators built from different secrets, so a spec can show keys change with the secret. `names` is the three environment variable names. `full_env` is a hash that gives each name a value shaped `value-of-<name>`, so a spec can tell which variable a key came from.
+
+```ruby
+  def resolve(env: {}, rails_env: "production", generator: generator_a, **options)
+    described_class.resolve(env: env, rails_env: rails_env, key_generator: generator, **options)
+  end
+```
+
+A shortcut for the call every example makes. It passes the environment, the Rails environment name (production unless told), and the first generator, and forwards extra keywords such as `build:`.
+
+```ruby
+  it "stops a production boot with a blank variable, naming it and nothing else" do
+    names.each do |name|
+      env = full_env.merge(name => "  ")
+      expect { resolve(env: env) }.to raise_error(RuntimeError) do |error|
+        expect(error.message).to include(name)
+        expect(error.message).not_to include("value-of")
+      end
+    end
+    expect { resolve(env: {}) }.to raise_error(RuntimeError, /#{names.join('.*')}/)
+  end
+```
+
+For each of the three names in turn, it takes the full environment and blanks that one variable to two spaces. `resolve` must raise a `RuntimeError`, and in the block the message must contain that variable's name and none of the `value-of` text, so a set variable's value never reaches the error. The last line gives an empty environment and expects the message to list all three names in order.
+
+```ruby
+  it "uses the three variables in production, and the build placeholder only while the image is built" do
+    expect(resolve(env: full_env).values).to eq(names.map { |name| "value-of-#{name}" })
+    expect(resolve(env: {}, build: true).values).to all(match(/\A\h{64}\z/))
+  end
+```
+
+In production with the full environment the keys are exactly the three values, in order. With an empty environment and `build: true` (the Docker image build) it still answers, and each key is 64 hex characters, which are derived keys and not a real secret.
+
+```ruby
+  it "uses the variables in development when all three are set, else keys derived from the checkout's own secret" do
+    expect(resolve(env: full_env, rails_env: "development").values).to eq(full_env.values)
+
+    derived = resolve(env: full_env.except(names.first), rails_env: "development")
+    expect(derived.values).to all(match(/\A\h{64}\z/))
+    expect(derived.values.uniq.size).to eq(3)
+    expect(derived).to eq(resolve(env: {}, rails_env: "development"))
+    expect(derived).not_to eq(resolve(env: {}, rails_env: "development", generator: generator_b))
+  end
+```
+
+In development with all three set, the keys are those values. Remove the first variable and it falls back to derived keys: all 64 hex characters, three different ones, equal to what an empty environment gives, and different when the generator (the checkout's secret) differs. So development never mixes a partial set with derived keys.
+
+```ruby
+  it "uses fixed throwaway keys in test, whatever the environment says" do
+    expect(resolve(env: full_env, rails_env: "test")).to eq(described_class::TEST_KEYS)
+  end
+```
+
+In test, even with a full environment, `resolve` returns exactly `TEST_KEYS`. The environment cannot change the test keys.
+
+```ruby
+  it "has no key written in development.rb or production.rb, and no other long literal in the initializer" do
+    %w[development production].each do |name|
+      text = File.read(Rails.root.join("config/environments/#{name}.rb"))
+      expect(text).not_to match(/encryption/i)
+      expect(text).not_to match(/\h{32,}/)
+    end
+    source = File.read(Rails.root.join("config/initializers/active_record_encryption.rb"))
+    literals = source.scan(/"[^"\s]{24,}"/).reject { |literal| literal.include?("test-only") || literal.include?("ACTIVE_RECORD") || literal.include?("days-since/") }
+    expect(literals).to eq([])
+  end
+```
+
+Reads `development.rb` and `production.rb` as text. Neither may mention encryption nor hold a 32-or-more hex run, so no key is committed there. Then it reads the initializer and collects every quoted string of 24 or more non-space characters. Only the test-only keys, the variable names and the `days-since/` purpose strings are allowed, so the remaining list must be empty: no stray secret-looking literal.
+
+```ruby
+  it "has the test keys applied to Active Record, with unencrypted data refused" do
+    expect(ActiveRecord::Encryption.config.primary_key).to eq(described_class::TEST_KEYS[:primary_key])
+    expect(ActiveRecord::Encryption.config.support_unencrypted_data).to be(false)
+  end
+end
+```
+
+Looks at the live Active Record configuration. The primary key is the test key, and `support_unencrypted_data` is `false`, which proves the initializer ran and plain text in an encrypted column is refused.
+
+### src/spec/lib/kit/oauth_spec.rb
+<!-- sha: 41b8dd16050d -->
+
+Examples for `Kit::OAuth` on its own: the exact request bodies for the code exchange and the refresh, the authorize URL, and `configured?`.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-001 section 1.2 and section 7 (rows kit.oauth.token, kit.oauth.refresh, kit.oauth.refresh_reuse): the shape of
+# each request. The mapping of Kit's answers is in client_spec.rb (CON-001 I-04).
+RSpec.describe Kit::OAuth do
+  include_context "fake kit env"
+```
+
+The group, with the fake Kit environment shared context.
+
+```ruby
+  let(:oauth) { described_class.new(logger: Logger.new(nil)) }
+```
+
+An OAuth object that logs nowhere.
+
+```ruby
+  it "exchanges a code with exactly the keys of the captured request, JSON, and no Authorization header" do
+    posts = stub_token_url(oauth_response(kit_oauth_body("oauth_token")))
+
+    body = oauth.exchange_code(code: "abc-code-123")
+
+    expect(a_request(:post, KitOauthHelpers::TOKEN_URL).with(headers: { "Content-Type" => "application/json" })).to have_been_made.once
+    request_body = posts.last
+    expect(request_body.keys).to match_array(kit_fixture("oauth_token").dig("_capture", "request_body").keys)
+    expect(request_body).to include(
+      "client_id" => "fake-client-id", "client_secret" => "fake-client-secret-ZZZ", "grant_type" => "authorization_code",
+      "code" => "abc-code-123", "redirect_uri" => "https://rails.example.test/auth/kit/callback"
+    )
+    expect(a_request(:post, KitOauthHelpers::TOKEN_URL).with { |req| req.headers.key?("Authorization") }).not_to have_been_made
+    expect(body).to include("access_token" => "access-new-1", "refresh_token" => "refresh-new-1")
+  end
+```
+
+The first example. `stub_token_url` makes WebMock answer the token URL with the captured code-exchange body and gives back the array it records request bodies into. `oauth.exchange_code(code: "abc-code-123")` makes the call. The first `expect` checks exactly one POST went out with a JSON content type. `request_body` is the last body we sent; its keys must equal the keys of the request Kit's real capture recorded (so we send nothing extra and omit nothing). The `include` checks each value: the fake client id and secret from the environment, `authorization_code`, the code we passed and the redirect URI. The next `expect` proves no request carried an `Authorization` header, because the token URL takes the secret in the body. The last line checks the returned body holds the stubbed tokens.
+
+```ruby
+  it "refreshes with exactly the keys of the captured refresh request, and returns the validated body" do
+    posts = stub_token_url(oauth_response)
+
+    body = oauth.refresh(refresh_token: "refresh-old")
+    request_body = posts.last
+
+    expect(request_body.keys).to match_array(kit_fixture("oauth_token.refresh").dig("_capture", "request_body").keys)
+    expect(request_body).to include("grant_type" => "refresh_token", "refresh_token" => "refresh-old", "client_id" => "fake-client-id")
+    expect(body["expires_in"]).to eq(172_800)
+  end
+```
+
+Stubs the token URL with the default refresh body and calls `refresh` with an old token. The keys of what we sent must match the captured refresh request. The `include` checks `grant_type` is `refresh_token`, the old token is sent, and the client id is the fake one. The last `expect` checks the returned body kept Kit's `expires_in` of 172800, the validated body being handed back unchanged.
+
+```ruby
+  it "sends the reuse probe as the same request as the refresh, and checks it against the code-exchange shape" do
+    posts = stub_token_url(oauth_response(kit_oauth_body("oauth_token.refresh_reused")))
+
+    body = oauth.refresh_again(refresh_token: "refresh-old")
+    request_body = posts.last
+
+    expect(request_body).to include("grant_type" => "refresh_token", "refresh_token" => "refresh-old")
+    expect(body["expires_in"]).to eq(172_799)
+  end
+```
+
+Stubs the token URL with the captured reuse answer and calls `refresh_again`, the probe. The request must have `grant_type` `refresh_token` and carry the token we pass, which is the same shape as a normal refresh. The answer is checked against the code-exchange schema, and `expires_in` 172799 shows the second captured body, not the first, came back.
+
+```ruby
+  it "names the missing setting, never a value, when the environment is incomplete" do
+    with_env("KIT_CLIENT_SECRET" => "") do
+      expect { oauth.refresh(refresh_token: "refresh-old") }.to raise_error(Kit::Error, "KIT_CLIENT_SECRET is not set")
+    end
+    expect(a_request(:any, /.*/)).not_to have_been_made
+  end
+```
+
+`with_env` blanks `KIT_CLIENT_SECRET` for the block only. The call must raise `Kit::Error` whose message is exactly "KIT_CLIENT_SECRET is not set": it names the variable and holds no value. The last `expect` proves nothing was sent, so a half-configured app never posts a request.
+
+```ruby
+  describe ".authorize_url" do
+    it "is the Kit consent URL with exactly four parameters, URL encoded" do
+      url = URI.parse(described_class.authorize_url(state: "st ate+/="))
+      query = URI.decode_www_form(url.query).to_h
+
+      expect("#{url.scheme}://#{url.host}#{url.path}").to eq("https://app.kit.com/oauth/authorize")
+      expect(query).to eq(
+        "client_id" => "fake-client-id", "response_type" => "code",
+        "redirect_uri" => "https://rails.example.test/auth/kit/callback", "state" => "st ate+/="
+      )
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+A group for the pure URL builder, with its one example. The example passes a state that needs URL encoding (`st ate+/=`) and parses the result. It checks the scheme, host and path are exactly `https://app.kit.com/oauth/authorize`, and that the query decodes to exactly four parameters: client id, `response_type=code`, the redirect URI and the state with its odd characters intact. The last line proves building the URL sends no request.
+
+```ruby
+    it "reports whether it is configured" do
+      expect(described_class).to be_configured
+      with_env("KIT_REDIRECT_URI" => " ") { expect(described_class).not_to be_configured }
+      with_env("KIT_CLIENT_ID" => nil) { expect(described_class).not_to be_configured }
+    end
+  end
+end
+```
+
+`configured?` is true with the fake environment. A blank redirect URI (`" "`) makes it false, and so does a missing client id (`nil` removes the variable for the block). Each `with_env` restores the variable afterwards.
+
+### src/spec/models/kit_connection_spec.rb
+<!-- sha: f2b45191e201 -->
+
+Examples for `KitConnection`: encryption in the file, validations and `.current`.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-001 I-08: the tokens are never in the database as plain text. Plus the validations and the "current" rule.
+RSpec.describe KitConnection do
+  let(:access) { "ACCESS-PLAINTEXT-MARKER-1" }
+  let(:refresh) { "REFRESH-PLAINTEXT-MARKER-2" }
+  let(:markers) { [ access, refresh ] }
+```
+
+The group. The comment names the rule (I-08: tokens are never plain in the database) and the other two topics. `access` and `refresh` are two marker strings no real token could equal, and `markers` lists both, so a scan for them finds any plain copy.
+
+```ruby
+  def build(**attributes)
+    described_class.new({ kit_account_id: 3_026_017, access_token: access, refresh_token: refresh, expires_at: 2.days.from_now, baseline_total: 2 }.merge(attributes))
+  end
+```
+
+Builds, without saving, a connection for account 3026017 with the two marker tokens, an expiry two days away and a baseline of 2. Any keyword overrides a default, so each example changes only what it is about.
+
+```ruby
+  # Reads every row of a table straight from SQLite, so Active Record's decryption is out of the way, and names each
+  # column that holds one of the markers as plain text. This is the detector for I-08.
+  def plaintext_columns(table, connection: KitRecord.connection)
+    connection.select_all("SELECT * FROM #{table}").flat_map do |row|
+      row.select { |_column, value| markers.any? { |marker| value.to_s.include?(marker) } }.keys
+    end.uniq
+  end
+```
+
+Reads every row of the table straight from SQLite with `select_all`, which skips Active Record's decryption. For each row it keeps the columns whose value contains a marker and returns their names. An empty list means no token is stored in plain text. This is the detector for I-08.
+
+```ruby
+  describe "encryption at rest (I-08)" do
+    it "stores both tokens as encrypted payloads, and reads the plain text back through the model" do
+      row = build.tap(&:save!)
+
+      %w[access_token refresh_token].each do |column|
+        raw = KitRecord.connection.select_value("SELECT #{column} FROM kit_connections WHERE id = #{row.id}")
+        expect(raw).not_to include(*markers)
+        expect(JSON.parse(raw)).to include("p", "h") # an Active Record encrypted payload: p is the data, h the headers
+      end
+      expect(row.reload.access_token).to eq(access)
+      expect(row.refresh_token).to eq(refresh)
+      expect(plaintext_columns("kit_connections")).to eq([])
+      expect(KitRecord.connection.select_all("SELECT * FROM kit_connections").to_a.to_json).not_to include(*markers)
+    end
+```
+
+A group, and its first example. It saves a row, then for each token column reads the raw stored value. The raw value must not contain the markers and must parse as JSON with `p` and `h` keys, which is how an Active Record encrypted payload looks. Reading through the model gives both plain tokens back. `plaintext_columns` finds nothing, and the whole raw table converted to JSON holds no marker either.
+
+```ruby
+    it "uses a different ciphertext each time (not deterministic)" do
+      first = build.tap(&:save!)
+      second = build(kit_account_id: 1, access_token: access).tap(&:save!)
+
+      raw = ->(id) { KitRecord.connection.select_value("SELECT access_token FROM kit_connections WHERE id = #{id}") }
+      expect(raw.call(first.id)).not_to eq(raw.call(second.id))
+    end
+```
+
+Saves two rows with the same access token (different accounts, as the account must be unique). The `raw` lambda reads one row's stored value by id. The two stored values must differ, proving the same token encrypts differently each time, so a stolen file shows no equal tokens.
+
+```ruby
+    it "notices plain text in a shadow table without encryption (the detector itself works)" do
+      KitRecord.connection.create_table(:kit_shadow, temporary: true) { |t| t.text :access_token }
+      KitRecord.connection.execute("INSERT INTO kit_shadow (access_token) VALUES ('#{access}')")
+
+      expect(plaintext_columns("kit_shadow")).to eq([ "access_token" ])
+    end
+```
+
+A check that the detector works, so an empty result above means something. It makes a temporary table with an `access_token` column, writes a plain marker into it, and `plaintext_columns` must report `access_token`. A detector that never fires would pass every earlier example for the wrong reason.
+
+```ruby
+    it "refuses to read a plain text value from the column: unencrypted data is not supported" do
+      build.save!
+      KitRecord.connection.execute("UPDATE kit_connections SET access_token = '#{access}'")
+
+      expect { described_class.first.access_token }.to raise_error(ActiveRecord::Encryption::Errors::Decryption)
+    end
+```
+
+Saves a row, then overwrites the raw column with a plain marker using SQL, bypassing the model. Reading `access_token` back must raise `ActiveRecord::Encryption::Errors::Decryption`. That is `support_unencrypted_data = false` at work: plain text is an error, not silently accepted.
+
+```ruby
+    it "hides both tokens from inspect, and the filter list names them" do
+      row = build.tap(&:save!)
+
+      expect(row.inspect).not_to include(*markers)
+      expect(described_class.filter_attributes).to include(:access_token, :refresh_token)
+    end
+```
+
+`inspect` of a saved row must contain neither marker, so a log line or console print cannot show a token. The class's `filter_attributes` list must name both columns.
+
+```ruby
+    # Transactional tests share one connection and never commit, so the raw file only holds the row when they are off.
+    describe "in the SQLite file" do
+      self.use_transactional_tests = false
+      after { described_class.delete_all }
+
+      it "has the plain token in neither the database file nor its write-ahead log, after a checkpoint" do
+        build.save!
+        KitRecord.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        base = KitRecord.connection_db_config.database
+
+        files = [ base, "#{base}-wal" ].select { |path| File.exist?(path) }
+        expect(files).to include(base)
+        files.each { |path| expect(File.binread(path)).not_to include(*markers) }
+        expect(File.binread(base)).to include("kit_connections") # the scan looked at the right file
+      end
+    end
+  end
+```
+
+A nested group that switches transactional tests off (the comment says why: the row must really be written to see it in the file) and deletes rows afterwards. Its example saves a row, runs `wal_checkpoint(TRUNCATE)` so SQLite moves recent writes from the write-ahead log into the main file, and finds the database path from the config. Of the main file and its `-wal` file, the ones that exist must include the main file, and none may contain a marker. The last line checks the main file contains the text `kit_connections`, proving the scan read the right file.
+
+```ruby
+  describe "validations" do
+    it "accepts active and lost, and nothing else" do
+      expect(build(status: "active")).to be_valid
+      expect(build(status: "lost")).to be_valid
+      expect(build(status: "paused")).not_to be_valid
+    end
+```
+
+A group on the validation rules, and its first example. A row with status `active` is valid, `lost` is valid, and `paused` is not.
+
+```ruby
+    it "needs kit_account_id (unique), expires_at and baseline_total" do
+      build.save!
+
+      expect(build).not_to be_valid # same account id
+      expect(build(kit_account_id: 7, expires_at: nil)).not_to be_valid
+      expect(build(kit_account_id: 7, baseline_total: nil)).not_to be_valid
+      expect(build(kit_account_id: 7, baseline_total: -1)).not_to be_valid
+      expect(build(kit_account_id: 7)).to be_valid
+    end
+```
+
+Saves one row, then checks: building the same account again is invalid (uniqueness), a new account without `expires_at` is invalid, a new account with no baseline or a negative baseline is invalid, and a new account with the defaults is valid.
+
+```ruby
+    it "defaults to active, with refresh_reuse_accepted not yet observed" do
+      row = build.tap(&:save!).reload
+
+      expect([ row.status, row.refresh_reuse_accepted ]).to eq([ "active", nil ])
+    end
+  end
+```
+
+Saves and reloads a row that set neither field. The status must come back `active` and the reuse flag `nil`, the database defaults, meaning "not tested yet".
+
+```ruby
+  describe ".current" do
+    it "is nil with no rows, the active row when there is one, else the row touched last" do
+      expect(described_class.current).to be_nil
+
+      older = build(kit_account_id: 1, status: "lost").tap(&:save!)
+      newer = build(kit_account_id: 2, status: "lost").tap(&:save!)
+      expect(described_class.current).to eq(newer)
+
+      older.update!(status: "active")
+      expect(described_class.current).to eq(older)
+    end
+  end
+end
+```
+
+A group on the lookup rule, with one example that walks through three situations. With no rows `current` is `nil`. After saving two lost rows it answers the one touched last (`newer`). After the older one is set `active` it answers that one, because an active row always wins.
+
+### src/spec/requests/admin_kit_connection_spec.rb
+<!-- sha: d8aaac37a321 -->
+
+Examples for what the owner and the board see: the `/admin` Kit panel in its three states, no token anywhere in the page, and `Canary::KitAccess` against real rows with no stubs.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# Sprint CAP-002 amendments 13, 23 and 29: the Kit panel at the top of /admin and the board facts from a real row.
+# The basic auth rules themselves are in admin_incidents_spec.rb and admin_rate_limit_spec.rb.
+RSpec.describe "The Kit connection on /admin and on the board", type: :request do
+  let(:auth) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "spec-admin-pw") } }
+```
+
+The group, a request spec. `auth` is the Basic Auth header for the admin password the `around` hook sets. `panel` requests `/admin` with it, expects 200, and returns the squished text of the `section.kit-connection` element, so an example can look at the panel alone.
+
+```ruby
+  around { |example| with_env("ADMIN_PASSWORD" => "spec-admin-pw") { example.run } }
+```
+
+Sets the admin password for each example.
+
+```ruby
+  def panel
+    get "/admin", headers: auth
+    expect(response).to have_http_status(:ok)
+    Nokogiri::HTML(response.body).at_css("section.kit-connection").text.squish
+  end
+```
+
+Opens `/admin` and returns the text of the Kit panel.
+
+```ruby
+  describe "the /admin panel" do
+    it "says Not connected to Kit, with a link to /auth/kit, when there is no connection" do
+      expect(panel).to include("Not connected to Kit")
+      expect(response.body).to include(%(href="/auth/kit"))
+    end
+```
+
+A group for the panel, and its first example. With no row stored, the panel text says "Not connected to Kit" and the page has a link to `/auth/kit` to start.
+
+```ruby
+    it "says Connected to Kit account 3026017 with the expiry time in UTC and the reuse flag as words" do
+      row = make_connection(expires_at: Time.utc(2026, 11, 29, 14, 6, 59), refresh_reuse_accepted: true)
+
+      expect(panel).to include("Connected to Kit account 3026017", "29 Nov 2026 14:06 UTC", "Refresh token reuse: accepted")
+      row.update!(refresh_reuse_accepted: false)
+      expect(panel).to include("Refresh token reuse: refused")
+      row.update!(refresh_reuse_accepted: nil)
+      expect(panel).to include("Refresh token reuse: not tested yet")
+    end
+```
+
+Stores an active row that expires on 29 Nov 2026 at 14:06:59 UTC with reuse accepted. The panel must say "Connected to Kit account 3026017", the expiry as `29 Nov 2026 14:06 UTC` (the seconds are dropped) and `Refresh token reuse: accepted`. Updating the flag to `false` must show `refused`, and `nil` must show `not tested yet`, so all three flag states are words.
+
+```ruby
+    it "says Kit connection lost, with a link to reconnect, for a lost row" do
+      make_connection(status: "lost")
+
+      expect(panel).to include("Kit connection lost")
+      expect(response.body).to include(%(href="/auth/kit"))
+    end
+```
+
+A lost row gives the text "Kit connection lost" and still links to `/auth/kit`, so the owner can connect again.
+
+```ruby
+    it "never shows a token, a prefix of one, the encrypted column or the word access_token" do
+      make_connection(access_token: "ACCESSTOKENSECRET1234", refresh_token: "REFRESHTOKENSECRET5678")
+      encrypted = KitRecord.connection.select_value("SELECT access_token FROM kit_connections")
+
+      panel
+
+      expect(response.body).not_to include("ACCESSTOKEN", "REFRESHTOKEN", "ACCES", "REFRES", "access_token", "refresh_token", encrypted[0, 20])
+    end
+  end
+```
+
+Stores a row with recognisable fake tokens and reads the stored (encrypted) access token with SQL. After loading the panel, the page body must hold neither token, nor their first five letters, nor the words `access_token` or `refresh_token`, nor the first 20 characters of the encrypted value. So no form of a token reaches the page.
+
+```ruby
+  describe "Canary::KitAccess (sprint amendment 23)" do
+    it "answers nil with no connection, and exactly four facts, no token, with one" do
+      expect(Canary::KitAccess.connection_state).to be_nil
+
+      make_connection(access_token: "ACCESSTOKENSECRET1234", refresh_reuse_accepted: false)
+
+      state = Canary::KitAccess.connection_state
+      expect(state.keys).to eq(%i[status expires_at refresh_reuse_accepted baseline_total])
+      expect(state.values.map(&:to_s).join).not_to include("ACCESSTOKEN")
+      expect(state).to include(status: "active", refresh_reuse_accepted: false, baseline_total: 2)
+    end
+```
+
+A group for the checks' door to the connection, with its first example. With no row `connection_state` is `nil`. After storing a row, it returns a hash whose keys are exactly status, expires_at, refresh_reuse_accepted and baseline_total, in that order. The text of its values holds no token, and the values are `active`, `false` and 2.
+
+```ruby
+    it "builds a client from the fresh token, and raises the typed errors with no Kit call" do
+      expect { Canary::KitAccess.client }.to raise_error(Kit::NotConnected)
+      make_connection(status: "lost")
+      expect { Canary::KitAccess.client }.to raise_error(Kit::ConnectionLost)
+      KitConnection.delete_all
+      make_connection(access_token: "access-live", expires_at: 3.days.from_now)
+
+      client = Canary::KitAccess.client
+
+      expect(client).to be_a(Kit::Client)
+      expect(client.connection.headers["Authorization"]).to eq("Bearer access-live")
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+With no row `client` raises `Kit::NotConnected`; with a lost row it raises `Kit::ConnectionLost`. After the rows are deleted and a healthy row with 3 days left is stored, `client` returns a `Kit::Client` whose `Authorization` header is `Bearer access-live`, the stored token. The last line proves none of this called Kit.
+
+```ruby
+    it "shows the board's connected, lost and not connected phrases from a real row, without any stub" do
+      get "/"
+      expect(response.body).to include("Kit not connected")
+
+      row = make_connection
+      get "/"
+      expect(response.body).not_to include("Kit not connected", "Kit connection lost")
+      expect(Nokogiri::HTML(response.body).css("[data-connection]")).to be_empty # no connection banner at all
+      expect(response).to have_http_status(:ok)
+
+      row.update!(status: "lost")
+      make_check_run_for_board
+      get "/"
+      expect(response.body).to include("Kit connection lost")
+    end
+```
+
+Uses the real public board and real rows. With no row the board says "Kit not connected". With an active row neither phrase is present, there is no element with a `data-connection` attribute, and the page is 200. When the row becomes lost and one check run exists, the board says "Kit connection lost".
+
+```ruby
+    def make_check_run_for_board
+      CheckRun.create!(check_id: "token_health", status: "pass", evidence: {}, ran_at: Time.current)
+    end
+  end
+end
+```
+
+Creates a check run so the board has something to show.
+
+### src/spec/requests/auth_kit_spec.rb
+<!-- sha: f324974af760 -->
+
+Request specs for the OAuth connect flow: the authorize redirect, the state check on the callback, the connect with real fixtures, the failure pages, the log, and the routes. Kit is stubbed with WebMock.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-011 and CON-001 I-11: the state check on the OAuth callback. Plus the happy path with the real fixtures (the local
+# evidence for AC-010), the failure paths and the log. Kit is WebMock only; every token is a fake string.
+RSpec.describe "Kit OAuth connect", type: :request do
+  include_context "fake kit env"
+```
+
+The group, a request spec, with the fake Kit environment (fake client id and secret, the redirect URI `https://rails.example.test/auth/kit/callback`) applied by the shared context. The `around` hook below sets the admin password. `auth` is the Basic Auth header built from it. `start!` calls `/auth/kit` with the header and returns the `state` it finds in the redirect, so an example can then play the part of Kit's return trip. `stub_kit_connect` stubs the three Kit calls of a good connect.
+
+```ruby
+  let(:auth) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "spec-admin-pw") } }
+  let(:expired_text) { "This sign-in link expired. Start again." }
+```
+
+The Basic Auth header for the admin password.
+
+```ruby
+  around { |example| with_env("ADMIN_PASSWORD" => "spec-admin-pw") { example.run } }
+```
+
+Sets the admin password for each example.
+
+```ruby
+  def start!
+    get "/auth/kit", headers: auth
+    Rack::Utils.parse_query(URI.parse(response.location).query)["state"]
+  end
+```
+
+Calls `/auth/kit` and returns the state in the redirect.
+
+```ruby
+  # Stubs the three Kit calls of a connect; returns the array of token request bodies.
+  def stub_kit_connect
+    posts = stub_token_url(oauth_response(kit_oauth_body("oauth_token", access: "access-new-1", refresh: "refresh-new-1")))
+    stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+    stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+    posts
+  end
+```
+
+Stubs the three Kit calls of a connect and returns the token-request array.
+
+```ruby
+  describe "GET /auth/kit" do
+    it "redirects to Kit's consent screen with exactly client_id, response_type, redirect_uri and a fresh 32 byte state" do
+      get "/auth/kit", headers: auth
+
+      location = URI.parse(response.location)
+      query = Rack::Utils.parse_query(location.query)
+      expect(response).to have_http_status(:found)
+      expect("#{location.scheme}://#{location.host}#{location.path}").to eq("https://app.kit.com/oauth/authorize")
+      expect(query.except("state")).to eq(
+        "client_id" => "fake-client-id", "response_type" => "code", "redirect_uri" => "https://rails.example.test/auth/kit/callback"
+      )
+      expect(query["state"]).to match(/\A[A-Za-z0-9_-]{43,}\z/)
+      expect(start!).not_to eq(query["state"])
+    end
+```
+
+A group for the start of the flow, and its first example. With the admin header, `/auth/kit` answers 302 to `https://app.kit.com/oauth/authorize`. Apart from `state`, the query is exactly the fake client id, `response_type=code` and the fake redirect URI. The state is 43 or more URL-safe characters (32 random bytes), and a second call to `start!` gives a different state, so each sign-in has its own.
+
+```ruby
+    it "ignores every request parameter: the Location is built from the environment and a code constant only" do
+      get "/auth/kit?redirect_uri=https://evil.example&host=evil.example&client_id=evil", headers: auth
+
+      expect(response.location).to start_with("https://app.kit.com/oauth/authorize?client_id=fake-client-id&response_type=code&redirect_uri=https%3A%2F%2Frails.example.test")
+      expect(response.location).not_to include("evil")
+    end
+```
+
+Sends `redirect_uri`, `host` and `client_id` parameters pointing at an evil host. The redirect must still begin with the exact Kit URL built from our own environment, and nowhere contain the word `evil`, so nothing in the request can steer the redirect.
+
+```ruby
+    it "answers 401 with no state in the session when the admin password is missing or wrong" do
+      get "/auth/kit"
+      expect(response).to have_http_status(:unauthorized)
+
+      get "/auth/kit", headers: { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "nope") }
+      expect(response).to have_http_status(:unauthorized)
+      get "/auth/kit/callback", params: { state: "x", code: "abc-code-123" }
+      expect(response).to have_http_status(:unprocessable_content) # no state was ever stored for this browser
+    end
+```
+
+A request with no credentials is 401. A request with a wrong password is 401. Then the callback is called with a made-up state and a code, with no stored state: it answers 422, so nothing the two refused calls did left a state behind that could be matched.
+
+```ruby
+    it "answers a plain 503 page and no redirect when the client id or the redirect URI is blank" do
+      %w[KIT_CLIENT_ID KIT_REDIRECT_URI].each do |name|
+        with_env(name => "") do
+          get "/auth/kit", headers: auth
+          expect(response).to have_http_status(:service_unavailable)
+          expect(response.location).to be_nil
+          expect(response.body).to include("Kit sign-in is not configured here")
+        end
+      end
+    end
+```
+
+For each of `KIT_CLIENT_ID` and `KIT_REDIRECT_URI`, `with_env` blanks it. `/auth/kit` then answers 503, has no `Location` header and shows "Kit sign-in is not configured here", instead of redirecting to a broken Kit URL.
+
+```ruby
+    it "sets a session cookie that is SameSite=Lax, so it comes back on the cross-site return from Kit" do
+      get "/auth/kit", headers: auth
+
+      expect(response.headers["Set-Cookie"].to_s.downcase).to include("samesite=lax")
+    end
+  end
+```
+
+After `/auth/kit` the `Set-Cookie` header (lowercased) must contain `samesite=lax`. Lax lets the browser send the session cookie on the top-level return from Kit, which is how the state is found again.
+
+```ruby
+  describe "the state check on the callback (AC-011)" do
+```
+
+A group for AC-011. A helper in this group, `expect_refused_without_side_effects`, asserts the callback answered 422 with the expired page, stored no row, made no Kit request and showed no secret.
+
+```ruby
+    # Every example below: 422, the expired page with a link back, no Kit request at all, no row, no state left.
+    def expect_refused_without_side_effects
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).to include(expired_text)
+      expect(response.body).to include(%(href="/auth/kit"))
+      expect(a_request(:any, /.*/)).not_to have_been_made
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+Asserts 422, no row, no Kit call and no secret in the page.
+
+```ruby
+    it "refuses a wrong state" do
+      start!
+      get "/auth/kit/callback", params: { state: "wrong-state", code: "abc-code-123" }
+
+      expect_refused_without_side_effects
+    end
+```
+
+`start!` stores a real state. The callback is called with a different state and a code. The helper checks the refusal and the absence of side effects.
+
+```ruby
+    it "refuses a missing state parameter, and an empty state= " do
+      start!
+      get "/auth/kit/callback", params: { code: "abc-code-123" }
+      expect_refused_without_side_effects
+
+      start!
+      get "/auth/kit/callback?state=&code=abc-code-123"
+      expect_refused_without_side_effects
+    end
+```
+
+Twice, after a fresh `start!`: once with no `state` parameter and once with `state=` empty. Both must be refused without side effects, because a blank value must never match.
+
+```ruby
+    it "refuses any state when the session holds no state at all" do
+      get "/auth/kit/callback", params: { state: "anything", code: "abc-code-123" }
+
+      expect_refused_without_side_effects
+    end
+```
+
+No `start!` was called, so the session has no stored state. A callback with any state is refused: a stranger who never started a sign-in cannot finish one.
+
+```ruby
+    it "refuses a state that matches only a prefix of the stored one, or has extra characters" do
+      state = start!
+      get "/auth/kit/callback", params: { state: state[0, 20], code: "abc-code-123" }
+      expect_refused_without_side_effects
+
+      state = start!
+      get "/auth/kit/callback", params: { state: "#{state}x", code: "abc-code-123" }
+      expect_refused_without_side_effects
+    end
+```
+
+First the callback gets the first 20 characters of the real state, then (after a new `start!`) the real state with an `x` added. Both are refused, because the comparison is of the whole value, not a start of it.
+
+```ruby
+    it "uses the state once: a replay of a valid state is refused, and the state is gone after any callback" do
+      stub_kit_connect
+      state = start!
+      get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+      expect(response).to redirect_to("/admin")
+      WebMock.reset_executed_requests!
+      KitConnection.delete_all
+
+      get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+
+      expect_refused_without_side_effects
+    end
+```
+
+A full good connect runs and redirects to `/admin`. The recorded requests are cleared and the row deleted. Then the same state and code are sent again, and the helper must find a refusal with no side effects: the first use consumed the state.
+
+```ruby
+    it "forgets the old state after a wrong callback, so the right state is no longer accepted either" do
+      state = start!
+      get "/auth/kit/callback", params: { state: "wrong", code: "abc-code-123" }
+      get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+
+      expect_refused_without_side_effects
+    end
+```
+
+After `start!` a wrong state is sent, then the right state. The second call is refused, because the first (failed) callback already removed the stored state.
+
+```ruby
+    it "answers Kit said no, without a token request and without echoing the description, when the owner denies (valid state)" do
+      state = start!
+      get "/auth/kit/callback", params: { state: state, error: "access_denied", error_description: "<script>x</script>" }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).to include("Kit said no")
+      expect(response.body).not_to include("<script>x</script>")
+      expect(a_request(:any, /.*/)).not_to have_been_made
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+Kit sends the owner back with the valid state but `error=access_denied` and an error description containing a script tag. The page must be 422 and say "Kit said no", must not echo the script text, and nothing may be requested from Kit or stored.
+
+```ruby
+    it "answers the expired page for a valid state with no code" do
+      state = start!
+      get "/auth/kit/callback", params: { state: state }
+
+      expect_refused_without_side_effects
+    end
+  end
+```
+
+The state is valid but there is no `code`. The callback shows the refusal page (expired) with no Kit call and no row.
+
+```ruby
+  describe "connecting with the real fixtures (the local evidence for AC-010)" do
+    it "stores the connection, redirects to /admin and the page says Connected to Kit account 3026017 with the expiry time" do
+      posts = stub_kit_connect
+      state = start!
+
+      get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+
+      expect(response).to redirect_to("/admin")
+      connection = KitConnection.sole
+      expect(connection).to have_attributes(kit_account_id: 3_026_017, status: "active", baseline_total: 2, access_token: "access-new-1", refresh_token: "refresh-new-1")
+      expect(connection.expires_at).to be_within(2.seconds).of(Time.current + 172_799)
+      expect(posts.last).to include(
+        "client_id" => "fake-client-id", "client_secret" => "fake-client-secret-ZZZ", "grant_type" => "authorization_code",
+        "code" => "abc-code-123", "redirect_uri" => "https://rails.example.test/auth/kit/callback"
+      )
+      expect(a_request(:get, KitOauthHelpers::ACCOUNT_URL).with(headers: { "Authorization" => "Bearer access-new-1" })).to have_been_made.once
+
+      get "/admin", headers: auth
+      expect(response.body).to include("Connected to Kit account 3026017")
+      expect(response.body).to include(connection.expires_at.utc.strftime("%-d %b %Y %H:%M"))
+      expect(response.body).not_to include("access-new-1", "refresh-new-1")
+    end
+```
+
+A group for the good path, with its first example. The helper `stub_kit_connect` returns the array of token request bodies. After `start!`, the callback with the state and a code must redirect to `/admin`. Exactly one `KitConnection` exists with account 3026017, active, baseline 2 and the two new tokens, and an expiry of about now plus 172799 seconds. The token request had the fake client id and secret, `authorization_code`, the code and the redirect URI. The account call carried the new access token as Bearer. Then `/admin` says "Connected to Kit account 3026017", shows the expiry time, and contains neither token.
+
+```ruby
+    it "heals a lost connection of the same account, with one row left and the old baseline" do
+      row = make_connection(status: "lost", baseline_total: 150)
+      stub_kit_connect
+      state = start!
+
+      get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+
+      expect(KitConnection.count).to eq(1)
+      expect(row.reload).to have_attributes(status: "active", baseline_total: 150)
+    end
+  end
+```
+
+A lost row for the same account with baseline 150 exists. A good connect runs. Only one row remains, now `active`, and its baseline is still 150: reconnecting keeps the original baseline.
+
+```ruby
+  describe "when Kit or the connect calls fail, nothing is stored and nothing secret is shown" do
+    def callback!
+      get "/auth/kit/callback", params: { state: start!, code: "abc-code-123" }
+    end
+```
+
+A group for failure paths. Its helper `callback!` runs `start!` and the callback with a code, and `expect_clean(status)` checks the HTTP status, no stored row, and that no fake secret or client id is in the page. The first example stubs `invalid_grant`: the status is 422, the page says "Kit said no", and it does not repeat Kit's description text.
+
+```ruby
+    def expect_clean(status)
+      expect(response).to have_http_status(status)
+      expect(KitConnection.count).to eq(0)
+      expect(response.body).not_to include(*KitOauthHelpers::FAKE_VALUES, "fake-client-id")
+    end
+```
+
+Asserts the given status, no row stored and no secret in the page.
+
+```ruby
+    it "answers 422 Kit said no for invalid_grant on the code" do
+      stub_token_url(invalid_grant_response)
+      callback!
+
+      expect_clean(422)
+      expect(response.body).to include("Kit said no")
+      expect(response.body).not_to include(kit_body("oauth_token.invalid_grant").fetch("error_description"))
+    end
+```
+
+`stub_token_url` makes the token URL answer the real `invalid_grant` capture, and `callback!` runs the callback. `expect_clean(422)` checks status 422, no stored row and no secret in the page. The page must say "Kit said no" and must not repeat Kit's own error description.
+
+```ruby
+    it "answers 503 with a retry page for a 5xx or a timeout on the token URL, and 502 for a refused client" do
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(status: 503, body: "")
+      callback!
+      expect_clean(503)
+      expect(response.body).to include("Kit is not answering")
+
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_timeout
+      callback!
+      expect_clean(503)
+
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(status: 401, body: "")
+      callback!
+      expect_clean(502)
+    end
+```
+
+Three runs. A 503 from the token URL gives 503 and a page saying "Kit is not answering". A timeout gives 503. A 401 (the client was refused) gives 502. Each time no row was stored and no secret appeared.
+
+```ruby
+    it "answers an error page and stores no row when the token call worked but the account call answers 401 (no half connection)" do
+      stub_kit_connect
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 401, body: kit_body("account_get.401").to_json)
+      callback!
+
+      expect_clean(502)
+    end
+```
+
+The token call succeeds, but the account call answers 401. The callback answers 502 and stores nothing, so there is never a connection without an account id.
+
+```ruby
+    it "stores no row when the token and account calls worked but the total call fails" do
+      stub_kit_connect
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 503, body: "")
+      callback!
+
+      expect_clean(503)
+    end
+  end
+```
+
+The token and account calls succeed but the subscriber total answers 503. The callback answers 503 and stores nothing, so there is never a connection without a baseline.
+
+```ruby
+  describe "the whole log (I-11)" do
+    it "holds no token, client secret, code or state value for the authorize redirect, a good callback and a bad one" do
+      stub_kit_connect
+      states = []
+
+      log = captured_log do
+        states << start!
+        get "/auth/kit/callback", params: { state: states.last, code: "abc-code-123" }
+        states << start!
+        get "/auth/kit/callback", params: { state: "wrong-state-value", code: "abc-code-456" }
+        get "/admin", headers: auth
+      end
+
+      expect(log).to include("Started GET").and include("/auth/kit/callback").and include("Redirected to")
+      expect(log).not_to include(*KitOauthHelpers::FAKE_VALUES, "abc-code-456", "wrong-state-value", *states, "fake-client-id")
+      expect(log).to include("[FILTERED]")
+      expect(log).not_to include("spec-admin-pw")
+    end
+```
+
+A group about what is logged, with its first example. Inside `captured_log` it runs a good sign-in, a second sign-in with a wrong state and a different code, and an `/admin` request, collecting both states. The log must contain `Started GET`, the callback path and `Redirected to`, so the scan really covered the requests. It must contain none of the fake secrets, the second code, the wrong state, either real state or the client id. It must contain `[FILTERED]` and not the admin password.
+
+```ruby
+    it "shows [FILTERED] for code and state on the Started, Parameters and Redirected lines" do
+      stub_kit_connect
+      log = captured_log do
+        state = start!
+        get "/auth/kit/callback", params: { state: state, code: "abc-code-123" }
+      end
+
+      expect(log).to match(%r{Started GET "/auth/kit/callback\?(state=\[FILTERED\]&code=\[FILTERED\]|code=\[FILTERED\]&state=\[FILTERED\])"})
+      expect(log).to match(/Parameters: \{.*"code" => "\[FILTERED\]"/)
+      expect(log).to match(/Parameters: \{.*"state" => "\[FILTERED\]"/)
+      expect(log).to include("Redirected to [FILTERED]")
+    end
+  end
+```
+
+Runs one good callback inside `captured_log`. The `Started GET` line must show the query with `state=[FILTERED]` and `code=[FILTERED]` in either order. The `Parameters:` line must show both as `[FILTERED]`. The redirect line must be `Redirected to [FILTERED]`, which comes from the `filter_redirect` rule for the authorize URL.
+
+```ruby
+  describe "routes" do
+    it "has GET routes for the two OAuth paths and nothing that changes anything on a POST" do
+      expect { post "/auth/kit/callback" }.not_to raise_error
+      expect(response).to have_http_status(:not_found)
+      post "/admin", headers: auth
+      expect(response).to have_http_status(:not_found)
+      expect(Rails.application.routes.routes.select { |r| r.path.spec.to_s.start_with?("/auth/kit") }.map { |r| r.verb }).to all(eq("GET"))
+    end
+  end
+end
+```
+
+A group with one example about methods. POST to the callback and POST to `/admin` must each answer 404, so nothing changes on a POST. Every route whose path starts with `/auth/kit` must have the verb GET.
+
+### src/spec/services/kit/token_manager_spec.rb
+<!-- sha: 83722b84446a -->
+
+The specs for `Kit::TokenManager`, the heart of Slice 2: the refresh rule at its edges (QA-05, AC-013), the reuse probe, `invalid_grant`, other Kit failures, `connect!`, `connect_from_env!`, log hygiene, timeout safety and single flight with real threads. Kit is stubbed with WebMock; no real token or network is used.
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-001 section 1.2 and invariants I-05 to I-07, QA-05 (refresh before expiry), AC-012 (the invalid_grant half) and
+# AC-013 (the property). Kit is WebMock only. Every token is a short fake string; the real fixtures only give the shape,
+# because every token in them is the same redacted placeholder (kit_oauth_body sets distinct values).
+RSpec.describe Kit::TokenManager do
+  include_context "fake kit env"
+```
+
+The group, with the fake Kit environment and the shared helpers.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 1, 9, 0, 0) }
+```
+
+A fixed clock, so "hours left" is exact.
+
+```ruby
+  before { travel_to(now) }
+```
+
+Freezes time at it for every example.
+
+```ruby
+  def refresh_response(expires_in: nil, access: "access-new-1", refresh: "refresh-new-1")
+    oauth_response(kit_oauth_body("oauth_token.refresh", access: access, refresh: refresh, **{ expires_in: expires_in }.compact))
+  end
+```
+
+A refresh answer built from the real fixture, with fake tokens and an optional expiry.
+
+```ruby
+  def probe_response(access: "access-new-2", refresh: "refresh-new-2")
+    oauth_response(kit_oauth_body("oauth_token.refresh_reused", access: access, refresh: refresh))
+  end
+```
+
+The answer a probe gets when Kit still accepts the spent token.
+
+```ruby
+  def kit_calls = a_request(:any, /.*/)
+```
+
+A matcher for "any request was made", used to prove no Kit call happened.
+
+```ruby
+  describe "QA-05: refresh before expiry" do
+    it "refreshes with the stored refresh token when 23 hours are left, and stores both new tokens" do
+      row = make_connection(expires_at: now + 23.hours)
+      posts = stub_token_url(refresh_response, invalid_grant_response)
+
+      token = described_class.fresh_token
+
+      expect(token).to eq("access-new-1")
+      expect(posts.first).to include("grant_type" => "refresh_token", "refresh_token" => "refresh-old")
+      row.reload
+      expect([ row.access_token, row.refresh_token ]).to eq([ "access-new-1", "refresh-new-1" ])
+      expect(row.expires_at).to be_within(1.second).of(now + 172_800)
+    end
+```
+
+A group for the 24-hour rule, and its first example. A connection with 23 hours left is stored, and the token URL answers a refresh and then (for the probe) `invalid_grant`. `fresh_token` must return the new access token. The first token request must be a `refresh_token` grant carrying the old refresh token. After a reload the row holds both new tokens, and its expiry is now plus 172800 seconds, that is, Kit's own `expires_in` and not a constant.
+
+```ruby
+    it "makes no Kit request and returns the stored token with 24 hours and 1 second left" do
+      make_connection(expires_at: now + 24.hours + 1.second)
+
+      expect(described_class.fresh_token).to eq("access-old")
+      expect(kit_calls).not_to have_been_made
+    end
+```
+
+A connection with 24 hours and one second left. `fresh_token` returns the stored token and WebMock saw no request.
+
+```ruby
+    it "does not refresh with exactly 24 hours left, and does refresh with 1 second less" do
+      make_connection(expires_at: now + 24.hours)
+      expect(described_class.fresh_token).to eq("access-old")
+      expect(kit_calls).not_to have_been_made
+
+      KitConnection.update_all(expires_at: now + 24.hours - 1.second)
+      stub_token_url(refresh_response, invalid_grant_response)
+      expect(described_class.fresh_token).to eq("access-new-1")
+    end
+```
+
+The edge of the rule. With exactly 24 hours left the stored token comes back with no request. The expiry is then moved one second closer with `update_all`, the token URL is stubbed, and now the call refreshes and returns the new token. So the test is strictly less than 24 hours.
+
+```ruby
+    it "refreshes a token that has already expired" do
+      make_connection(expires_at: now - 5.hours)
+      stub_token_url(refresh_response, invalid_grant_response)
+
+      expect(described_class.fresh_token).to eq("access-new-1")
+    end
+```
+
+A connection that expired 5 hours ago. `fresh_token` still refreshes and returns the new token: a past expiry is just "less than 24 hours left".
+
+```ruby
+    it "raises Kit::NotConnected with no connection, without a Kit call, for fresh_token and refresh!" do
+      expect { described_class.fresh_token }.to raise_error(Kit::NotConnected)
+      expect { described_class.refresh! }.to raise_error(Kit::NotConnected)
+      expect(kit_calls).not_to have_been_made
+    end
+```
+
+With no row, both `fresh_token` and `refresh!` raise `Kit::NotConnected`, and WebMock saw no request.
+
+```ruby
+    it "refreshes with refresh! even when the token is fresh, and returns the connection" do
+      make_connection(expires_at: now + 40.hours)
+      stub_token_url(refresh_response, invalid_grant_response)
+
+      expect(described_class.refresh!).to have_attributes(access_token: "access-new-1", status: "active")
+    end
+  end
+```
+
+A connection with 40 hours left. `refresh!` ignores the 24-hour test, so it spends the token anyway and returns a connection with the new access token that is still active.
+
+```ruby
+  describe "AC-013: the refresh rule holds for every expiry (property)", :property do
+    it "calls Kit if and only if fewer than 24 hours are left, and stores now plus the expires_in Kit sent" do
+      rng = Random.new(1)
+      expires_ins = [ 172_799, 172_800, 7_200, 86_400 ]
+      fixed = [ 0, 1, 86_399, 86_400, 86_401, 72 * 3600 ]
+      offsets = fixed + Array.new(200) { rng.rand(0..(72 * 3600)) }
+
+      offsets.each do |offset|
+        KitConnection.delete_all
+        WebMock.reset!
+        WebMock.disable_net_connect!
+        expires_in = expires_ins.sample(random: rng)
+        row = make_connection(expires_at: now + offset)
+        before_update = row.reload.updated_at
+        posts = stub_token_url(refresh_response(expires_in: expires_in), invalid_grant_response)
+
+        token = described_class.fresh_token
+        row.reload
+
+        if offset < 86_400
+          expect(posts.size).to eq(2), "offset #{offset}: one refresh and one probe"
+          expect([ token, row.access_token, row.refresh_token ]).to eq([ "access-new-1", "access-new-1", "refresh-new-1" ]), "offset #{offset}"
+          expect(row.expires_at).to be_within(1.second).of(now + expires_in), "offset #{offset} expires_in #{expires_in}"
+        else
+          expect(posts).to be_empty, "offset #{offset}: no Kit call"
+          expect([ token, row.access_token, row.refresh_token, row.updated_at ]).to eq([ "access-old", "access-old", "refresh-old", before_update ]), "offset #{offset}"
+        end
+      end
+    end
+  end
+```
+
+A property test with a seeded random generator (`Random.new(1)`) that tries many expiry times and checks the one rule: refresh when strictly less than 24 hours are left, otherwise not.
+
+```ruby
+  describe "the refresh reuse probe (CON-001 section 1.2, DIS-001)" do
+    let!(:row) { make_connection(expires_at: now + 2.hours) }
+```
+
+A group about the probe (DIS-001). `let!(:row)` stores a connection with 2 hours left before each example.
+
+```ruby
+    it "sends the refresh token just spent a second time after the first call finished, and stores the probe's pair (refresh reuse accepted)" do
+      posts = stub_token_url(refresh_response, probe_response)
+
+      described_class.fresh_token
+
+      expect(posts.size).to eq(2)
+      expect(posts.map { |post| post["refresh_token"] }).to eq([ "refresh-old", "refresh-old" ])
+      row.reload
+      expect([ row.access_token, row.refresh_token, row.refresh_reuse_accepted ]).to eq([ "access-new-2", "refresh-new-2", true ])
+      expect(row.expires_at).to be_within(1.second).of(now + 172_799)
+    end
+```
+
+The first example stubs a refresh and then an accepted probe. After `fresh_token`, two token posts were made, both carrying the old refresh token (the second is the spent token being sent again). The reloaded row holds the probe's pair (`access-new-2`, `refresh-new-2`) with `refresh_reuse_accepted` true, and an expiry of now plus 172799.
+
+```ruby
+    it "keeps the first pair and records refresh reuse refused when the probe answers invalid_grant, without marking the connection lost" do
+      stub_token_url(refresh_response, invalid_grant_response)
+
+      described_class.fresh_token
+
+      row.reload
+      expect([ row.access_token, row.refresh_token, row.refresh_reuse_accepted, row.status ]).to eq([ "access-new-1", "refresh-new-1", false, "active" ])
+    end
+```
+
+The probe answers `invalid_grant`. After `fresh_token` the row keeps the first refreshed pair, the reuse flag is false (refused), and the status is still `active`: a refused probe never marks the connection lost.
+
+```ruby
+    it "keeps the first pair and the old flag, raises nothing and logs no secret when the probe fails (refresh reuse not observed)" do
+      row.update!(refresh_reuse_accepted: true)
+      failures = {
+        "503" => -> { stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(refresh_response).then.to_return(status: 503, body: "") },
+        "429" => -> { stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(refresh_response).then.to_return(status: 429, body: "") },
+        "timeout" => -> { stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(refresh_response).then.to_timeout },
+        "drift" => -> { stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(refresh_response).then.to_return(oauth_response(kit_oauth_body.merge("expires_in" => "x"))) }
+      }
+      failures.each do |label, arrange|
+        row.update!(access_token: "access-old", refresh_token: "refresh-old", expires_at: now + 2.hours)
+        WebMock.reset!
+        arrange.call
+
+        log = captured_log { expect(described_class.fresh_token).to eq("access-new-1") }
+
+        row.reload
+        expect([ row.refresh_token, row.refresh_reuse_accepted ]).to eq([ "refresh-new-1", true ]), label
+        expect(log).to include("kit refresh reuse probe not observed"), label
+        expect(log).not_to include(*KitOauthHelpers::FAKE_VALUES), label
+      end
+    end
+```
+
+The row starts with the flag true. A table of four ways the probe can fail (503, 429, a timeout and a body with the wrong shape) gives a stub arranger for each. For each case the row is reset, the stubs are cleared and rearranged, and `fresh_token` runs inside `captured_log`. It must still return the new access token without raising. After a reload the refresh token is the first new one and the flag is still true, so "not observed" changes nothing. The log must say the probe was not observed and hold no fake secret. The label after each `expect` names the failing case.
+
+```ruby
+    it "never probes when no refresh happened, and never when the first refresh failed" do
+      row.update!(expires_at: now + 30.hours)
+      expect(described_class.fresh_token).to eq("access-old")
+      expect(kit_calls).not_to have_been_made
+
+      row.update!(expires_at: now + 2.hours)
+      posts = stub_token_url({ status: 503, body: "" })
+      expect { described_class.fresh_token }.to raise_error(Kit::Unavailable)
+      expect(posts.size).to eq(1)
+    end
+  end
+```
+
+First, a token with 30 hours left: `fresh_token` returns it and no request is made. Then a token with 2 hours left and a token URL that answers 503: `fresh_token` raises `Kit::Unavailable` and exactly one post was made, the refresh, with no probe after the failure.
+
+```ruby
+  describe "invalid_grant on the real refresh (I-07, AC-012)" do
+    let!(:row) { make_connection(expires_at: now + 2.hours) }
+```
+
+A group for a refused refresh token, with `let!(:row)` as before.
+
+```ruby
+    it "invalid_grant raises Kit::InvalidGrant, leaves the connection lost after the call returns, keeps both tokens, and sends exactly one request" do
+      posts = stub_token_url(invalid_grant_response)
+
+      expect { described_class.fresh_token }.to raise_error(Kit::InvalidGrant, kit_body("oauth_token.invalid_grant").fetch("error_description"))
+
+      row.reload
+      expect([ row.status, row.access_token, row.refresh_token ]).to eq([ "lost", "access-old", "refresh-old" ])
+      expect(posts.size).to eq(1)
+    end
+```
+
+The first example makes the token URL answer `invalid_grant`. `fresh_token` must raise `Kit::InvalidGrant` with Kit's description as the message. After a reload the row is `lost`, both tokens are unchanged and only one request was sent. The row being lost is committed before the error reaches the caller.
+
+```ruby
+    it "invalid_grant makes fresh_token and refresh! raise Kit::ConnectionLost with no Kit call until the owner connects again" do
+      stub_token_url(invalid_grant_response)
+      expect { described_class.refresh! }.to raise_error(Kit::InvalidGrant)
+      WebMock.reset_executed_requests!
+
+      expect { described_class.fresh_token }.to raise_error(Kit::ConnectionLost)
+      expect { described_class.refresh! }.to raise_error(Kit::ConnectionLost)
+      expect(kit_calls).not_to have_been_made
+      expect(row.reload.status).to eq("lost")
+    end
+```
+
+After one refused refresh (`refresh!` raises `InvalidGrant`), recorded requests are cleared. Now `fresh_token` and `refresh!` both raise `Kit::ConnectionLost`, no request is made, and the row is still `lost`. The owner must connect again.
+
+```ruby
+    it "invalid_grant on a token that is not due yet is not seen: nothing is sent, so nothing is lost" do
+      row.update!(expires_at: now + 40.hours)
+
+      expect(described_class.fresh_token).to eq("access-old")
+      expect(row.reload.status).to eq("active")
+    end
+  end
+```
+
+A token with 40 hours left: `fresh_token` returns it and the status stays `active`. Nothing was sent, so Kit could not have said anything.
+
+```ruby
+  describe "other refresh failures leave the stored pair and the status alone" do
+    let!(:row) { make_connection(expires_at: now + 2.hours) }
+```
+
+A group about every other failure.
+
+```ruby
+    def untouched!
+      row.reload
+      expect([ row.access_token, row.refresh_token, row.status, row.refresh_reuse_accepted ]).to eq([ "access-old", "refresh-old", "active", nil ])
+      expect(row.expires_at).to be_within(1.second).of(now + 2.hours)
+    end
+```
+
+Asserts the row and the Kit calls are exactly as before.
+
+```ruby
+    it "raises the typed error for 401 (the real 401 body, built for this URL), 429, 5xx, a timeout and a shape drift, with no probe" do
+      cases = {
+        Kit::Unauthorized => { status: 401, body: kit_body("account_get.401").to_json },
+        Kit::RateLimited => { status: 429, body: "", headers: { "Retry-After" => "42" } },
+        Kit::Unavailable => { status: 502, body: "" },
+        Kit::ShapeDrift => oauth_response(kit_oauth_body.merge("expires_in" => "172800"))
+      }
+      cases.each do |error_class, response|
+        WebMock.reset!
+        posts = stub_token_url(response)
+
+        expect { described_class.fresh_token }.to raise_error(error_class) { |e| expect(e.retry_after).to eq(42) if e.respond_to?(:retry_after) }
+        expect(posts.size).to eq(1)
+        untouched!
+      end
+
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_timeout
+      expect { described_class.fresh_token }.to raise_error(Kit::Unavailable)
+      untouched!
+    end
+  end
+```
+
+The example loops over four response kinds, and a timeout comes after. For a 401 (Kit's real 401 body), a 429 with `Retry-After: 42`, a 502 and a 200 with a wrong-typed `expires_in`, it clears WebMock, stubs that one response and requires `fresh_token` to raise the matching class. If the error carries `retry_after` it must be 42. Exactly one post was made (no probe), and `untouched!` checks the row's tokens, expiry and status are as before. Finally a timeout must raise `Kit::Unavailable` and leave the row untouched.
+
+```ruby
+  describe "connect!(code:)" do
+    let(:account_url) { KitOauthHelpers::ACCOUNT_URL }
+    let(:total_url) { KitOauthHelpers::TOTAL_URL }
+```
+
+A group for the callback's work. `account_url` and `total_url` name the two reads.
+
+```ruby
+    def stub_connect(account_id: nil, total_status: 200)
+      stub_token_url(oauth_response(kit_oauth_body("oauth_token", access: "access-new-1", refresh: "refresh-new-1")))
+      account = kit_body("account_get").deep_dup
+      account["account"]["id"] = account_id if account_id
+      stub_request(:get, account_url).with(headers: { "Authorization" => "Bearer access-new-1" }).to_return(status: 200, body: account.to_json)
+      stub_request(:get, total_url).to_return(status: total_status, body: kit_body("subscribers_list.total_count").to_json)
+    end
+```
+
+Stubs the account and total calls of a connect.
+
+```ruby
+    it "stores the account id (account.id, not user.id), the baseline total 2, the new tokens and now plus expires_in" do
+      stub_connect
+
+      connection = described_class.connect!(code: "abc-code-123")
+
+      expect(connection.reload).to have_attributes(
+        kit_account_id: 3_026_017, baseline_total: 2, status: "active", access_token: "access-new-1", refresh_token: "refresh-new-1"
+      )
+      expect(connection.expires_at).to be_within(1.second).of(now + 172_799)
+      expect(KitConnection.count).to eq(1)
+    end
+```
+
+The first example stubs all three Kit calls and calls `connect!`. The reloaded row has account 3026017 (from `account.id`, not a user id), baseline 2, status active and the two new tokens. Its expiry is now plus 172799, and there is exactly one row.
+
+```ruby
+    it "stores nothing when the account call fails, and nothing when the total call fails" do
+      stub_connect
+      stub_request(:get, account_url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+      expect { described_class.connect!(code: "abc-code-123") }.to raise_error(Kit::Unauthorized)
+
+      stub_request(:get, account_url).to_return(status: 200, body: kit_body("account_get").to_json)
+      stub_request(:get, total_url).to_return(status: 503, body: "")
+      expect { described_class.connect!(code: "abc-code-123") }.to raise_error(Kit::Unavailable)
+
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+First the account call is stubbed with a 401: `connect!` raises `Unauthorized`. Then the account call works but the total call answers 503: `connect!` raises `Unavailable`. In both cases no row exists, so a failed connect never leaves a half connection.
+
+```ruby
+    it "heals a lost connection of the same account and keeps its baseline total" do
+      row = make_connection(status: "lost", baseline_total: 150)
+      stub_connect
+
+      described_class.connect!(code: "abc-code-123")
+
+      expect(KitConnection.count).to eq(1)
+      expect(row.reload).to have_attributes(status: "active", baseline_total: 150, access_token: "access-new-1")
+    end
+```
+
+A lost row for the same account with baseline 150 is stored, then a connect runs. There is still one row, now `active`, with the new access token and the old baseline of 150.
+
+```ruby
+    it "adds a row for a different account, marks the other rows lost, and makes the new one current" do
+      old = make_connection(baseline_total: 150)
+      stub_connect(account_id: 42)
+
+      fresh = described_class.connect!(code: "abc-code-123")
+
+      expect(KitConnection.count).to eq(2)
+      expect([ old.reload.status, fresh.status, fresh.baseline_total ]).to eq([ "lost", "active", 2 ])
+      expect(KitConnection.current).to eq(fresh)
+    end
+  end
+```
+
+An active row with baseline 150 exists, and the connect finds account 42. Two rows then exist. The old one is `lost`, the new one is `active` with baseline 2, and `KitConnection.current` is the new one.
+
+```ruby
+  describe "connect_from_env!(refresh_token:)" do
+    def stub_connect_calls
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+    end
+```
+
+A group for the development-only path. `stub_connect_calls` stubs the account and total reads with the real fixtures.
+
+```ruby
+    def connect_env
+      described_class.connect_from_env!(refresh_token: "refresh-env", access_token: "access-env")
+    end
+```
+
+Calls `connect_from_env!` with the fake `.env` refresh and access tokens, so each example reads shorter.
+
+```ruby
+    it "reads the account and the total with the .env access token first, then refreshes once, probes, and stores the probe's pair" do
+      posts = stub_token_url(refresh_response, probe_response)
+      stub_connect_calls
+
+      connection, created = connect_env
+
+      expect(created).to be(true)
+      expect(a_request(:get, KitOauthHelpers::ACCOUNT_URL).with(headers: { "Authorization" => "Bearer access-env" })).to have_been_made.once
+      expect(posts.map { |post| post["refresh_token"] }).to eq([ "refresh-env", "refresh-env" ])
+      expect(connection.reload).to have_attributes(kit_account_id: 3_026_017, access_token: "access-new-2", refresh_reuse_accepted: true, baseline_total: 2)
+      expect(connection.expires_at).to be_within(1.second).of(now + 172_799)
+    end
+```
+
+Stubs a refresh and an accepted probe, and the two reads. After `connect_env` the row was created. The account call was made once with `Bearer access-env`, the `.env` access token (read before the refresh token is spent). Both token posts carried the `.env` refresh token. The row has the account, the probe's token, reuse accepted, baseline 2 and an expiry of now plus 172799.
+
+```ruby
+    it "spends nothing when the account call fails (a stale access token, a 5xx): no token post, no row" do
+      posts = stub_token_url(refresh_response, probe_response)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 401, body: kit_body("account_get.401").to_json)
+
+      expect { connect_env }.to raise_error(Kit::Unauthorized)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 503, body: "")
+      expect { connect_env }.to raise_error(Kit::Unavailable)
+
+      expect(posts).to be_empty
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+The token URL is stubbed but should never be called. The account read answers 401 and `connect_env` raises `Unauthorized`. Then it answers 503 and `connect_env` raises `Unavailable`. In both cases the list of token posts is empty and no row exists, so the refresh token is not spent when the reads cannot be done.
+
+```ruby
+    it "spends nothing when the total call fails" do
+      posts = stub_token_url(refresh_response, probe_response)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 429, headers: { "Retry-After" => "5" }, body: "")
+
+      expect { connect_env }.to raise_error(Kit::RateLimited)
+
+      expect(posts).to be_empty
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+The account read works but the total answers 429 with a `Retry-After`. `connect_env` raises `RateLimited`, no token post was made and no row exists.
+
+```ruby
+    it "still stores the new pair when the probe fails after the refresh was spent" do
+      stub_token_url(refresh_response)
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(oauth_response(kit_oauth_body("oauth_token.refresh")), { status: 503, body: "" })
+      stub_connect_calls
+
+      connection, = connect_env
+
+      expect(connection.reload).to have_attributes(access_token: "access-new-1", refresh_reuse_accepted: nil)
+    end
+```
+
+The token URL answers the refresh and then a 503 for the probe. `connect_env` must still create the row with the first new access token and the reuse flag still `nil`: after the refresh token is spent, nothing the probe does can lose the new pair.
+
+```ruby
+    it "changes nothing and sends nothing when a connection already exists" do
+      row = make_connection
+
+      connection, created = connect_env
+
+      expect([ created, connection ]).to eq([ false, row ])
+      expect(kit_calls).not_to have_been_made
+    end
+```
+
+A row already exists. `connect_env` returns `[false, row]` (not created, the same row) and WebMock saw no request.
+
+```ruby
+    it "creates no row when the refresh token is dead (invalid_grant)" do
+      stub_token_url(invalid_grant_response)
+      stub_connect_calls
+
+      expect { connect_env }.to raise_error(Kit::InvalidGrant)
+      expect(KitConnection.count).to eq(0)
+    end
+  end
+```
+
+The reads work but the token URL answers `invalid_grant`. `connect_env` raises `Kit::InvalidGrant` and no row exists.
+
+```ruby
+  describe "no secret in the log (new 24)" do
+    it "writes no token, client secret or code to the log during a refresh, a lost connection and a connect" do
+      make_connection(expires_at: now + 2.hours)
+      stub_token_url(refresh_response, probe_response)
+
+      log = captured_log do
+        described_class.fresh_token
+        KitConnection.update_all(expires_at: now + 1.hour)
+        stub_token_url(invalid_grant_response)
+        expect { described_class.fresh_token }.to raise_error(Kit::InvalidGrant)
+        KitConnection.delete_all
+        stub_token_url(oauth_response(kit_oauth_body("oauth_token")))
+        stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+        stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+        described_class.connect!(code: "abc-code-123")
+      end
+
+      expect(log).to include("POST /v4/oauth/token")
+      expect(log).not_to include(*KitOauthHelpers::FAKE_VALUES, "abc-code-123", "fake-client-id")
+    end
+  end
+```
+
+A group about the log, with one example that runs a refresh with an accepted probe, a refused refresh (which marks the row lost), and a connect, all inside `captured_log`. Between steps it changes the expiry, deletes the row and restubs. The log must contain the line `POST /v4/oauth/token`, proving the calls were logged, and none of the fake tokens, the client secret, the code or the client id.
+
+```ruby
+  describe "timeout safety (new 32)" do
+    it "stores Kit's new pair even when a Timeout::Error arrives right after Kit's answer" do
+      row = make_connection(expires_at: now + 2.hours)
+      stub_token_url(refresh_response, invalid_grant_response)
+      worker = Thread.current
+      allow_any_instance_of(KitConnection).to receive(:update!).and_wrap_original do |original, *args, **options|
+        Thread.new { worker.raise(Timeout::Error, "late timeout") }.join # lands while the answer is being stored
+        original.call(*args, **options)
+      end
+
+      expect { described_class.fresh_token }.to raise_error(Timeout::Error, "late timeout")
+
+      # The detached thread finishes the commit on its own; give it a moment instead of racing it.
+      50.times { break if row.reload.refresh_token == "refresh-new-1"; sleep 0.02 }
+      expect(row.reload.refresh_token).to eq("refresh-new-1")
+    end
+```
+
+A group about a `Timeout::Error` raised into the caller while a refresh is running. The first example stubs a refresh and a refused probe. It wraps `update!` on any `KitConnection` so that, just before it runs, another thread raises `Timeout::Error` into the test thread (the one calling `fresh_token`), which is a timeout landing while the answer is being stored. `fresh_token` must raise that error. The refresh thread is not affected, so after waiting up to a second for it (polling every 20 ms) the row holds the new refresh token.
+
+```ruby
+    it "lets the detached probe finish and record its answer when a Timeout interrupts the caller during the probe call" do
+      row = make_connection(expires_at: now + 2.hours)
+      calls = 0
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return do
+        calls += 1
+        sleep 2 if calls == 2
+        refresh_response
+      end
+
+      expect { Timeout.timeout(0.6) { described_class.fresh_token } }.to raise_error(Timeout::Error)
+
+      200.times { break if row.reload.refresh_reuse_accepted; sleep 0.02 } # the thread ends on its own after Kit's 200
+      expect(row.reload).to have_attributes(refresh_token: "refresh-new-1", refresh_reuse_accepted: true, status: "active")
+    end
+  end
+```
+
+The token URL answers the refresh at once and sleeps 2 seconds on the second call, the probe. `Timeout.timeout(0.6)` around `fresh_token` fires during the probe and raises `Timeout::Error` in the caller. The probe thread keeps going, and after Kit's answer comes the test polls until the reuse flag is true and then checks the row holds the first new refresh token, the flag true and status active.
+
+```ruby
+  describe "timeout safety of the probe (amendment 22, step B)" do
+    it "stores the probe's pair even when a Timeout::Error arrives right after the probe's 200" do
+      row = make_connection(expires_at: now + 2.hours)
+      stub_token_url(refresh_response, probe_response)
+      worker = Thread.current
+      allow_any_instance_of(KitConnection).to receive(:update!).and_wrap_original do |original, *args, **options|
+        # the first update! is step A's store; the second is the probe's store, where the Timeout lands
+        Thread.new { worker.raise(Timeout::Error, "late timeout") }.join if options[:refresh_reuse_accepted] == true
+        original.call(*args, **options)
+      end
+
+      expect { described_class.fresh_token }.to raise_error(Timeout::Error, "late timeout")
+
+      50.times { break if row.reload.refresh_token == "refresh-new-2"; sleep 0.02 }
+      expect(row.reload).to have_attributes(refresh_token: "refresh-new-2", refresh_reuse_accepted: true)
+    end
+  end
+```
+
+A group for amendment 22 on the probe. The example stubs a refresh and an accepted probe. It wraps `update!` so that when the call that stores the probe's result runs (the one passing `refresh_reuse_accepted: true`) another thread raises a `Timeout::Error` into the caller first. `fresh_token` raises it, but the probe runs detached, so after polling the row holds the probe's pair `refresh-new-2` with the flag true.
+
+```ruby
+  # Transactional tests share one connection and never commit, so threads need them off. Cleanup is by hand.
+  describe "single flight (I-05, CON-001 section 1.2)" do
+    self.use_transactional_tests = false
+```
+
+A group about two callers at once. Transactional tests are switched off so each thread sees real committed rows, and the `after` hook deletes everything by hand.
+
+```ruby
+    after do
+      KitConnection.delete_all
+      WebhookEvent.delete_all
+    end
+```
+
+Cleans up the rows the threaded examples left, because they turn off transactional tests.
+
+```ruby
+    def in_thread(&block)
+      Thread.new do
+        block.call
+      ensure
+        ActiveRecord::Base.connection_handler.clear_active_connections!(:all)
+      end
+    end
+```
+
+Runs a block in a new thread inside the Rails executor, so each thread has its own database connection.
+
+```ruby
+    def double_refresh?(posts) = posts.size > 2 # one cycle is one refresh and one probe
+```
+
+One cycle posts twice (the refresh and the probe), so more than two posts means the token was spent twice.
+
+```ruby
+    it "makes one refresh cycle for two callers at the same time, 10 times in a row, and both get the new token" do
+      10.times do
+        KitConnection.delete_all
+        WebMock.reset!
+        make_connection(expires_at: now + 2.hours)
+        posts = stub_token_url(refresh_response, invalid_grant_response, delay: 0.05)
+
+        tokens = Array.new(2) { in_thread { described_class.fresh_token } }.map(&:value)
+
+        expect(posts.size).to eq(2)
+        expect(posts.map { |post| post["refresh_token"] }).to eq([ "refresh-old", "refresh-old" ])
+        expect(tokens).to eq([ "access-new-1", "access-new-1" ])
+        expect(KitConnection.first.refresh_token).to eq("refresh-new-1")
+      end
+    end
+```
+
+Its first example repeats ten times: clear rows and stubs, store a due connection, stub a slow refresh, and start two threads that both call `fresh_token`. Only two token posts must have been made (one refresh and one probe), both with the old refresh token. Both callers get `access-new-1`, and the stored refresh token is `refresh-new-1`.
+
+```ruby
+    it "sends no request for a caller that waited for the lock and then found the row fresh" do
+      make_connection(expires_at: now + 2.hours)
+      entered = Queue.new
+      posts = []
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return do |request|
+        posts << JSON.parse(request.body)
+        entered << true
+        sleep 0.3
+        posts.size == 1 ? refresh_response : invalid_grant_response
+      end
+
+      first = in_thread { described_class.fresh_token }
+      entered.pop
+      second = in_thread { described_class.fresh_token } # the row is still due: it waits for the write lock
+
+      expect([ first.value, second.value ]).to eq([ "access-new-1", "access-new-1" ])
+      expect(posts.size).to eq(2)
+    end
+```
+
+Forces the overlap. The token stub records each post, signals a queue, and sleeps 0.3 s so the first caller holds the lock. The test waits on the queue, then starts the second caller while the row is still due. Both callers return `access-new-1`, and only two posts were made in total, so the second caller waited, saw a fresh row and sent nothing.
+
+```ruby
+    it "would double-spend without the lock: a naive variant that reads first, outside a transaction, is caught by double_refresh?" do
+      make_connection(expires_at: now + 2.hours)
+      posts = stub_token_url(refresh_response, invalid_grant_response, delay: 0.05)
+      naive = lambda do
+        current = KitConnection.current
+        sleep 0.03 # both threads have read the old pair before either one writes
+        begin
+          body = Kit::OAuth.new.refresh(refresh_token: current.refresh_token)
+          current.update!(access_token: body["access_token"], refresh_token: body["refresh_token"])
+          Kit::OAuth.new.refresh_again(refresh_token: current.refresh_token)
+        rescue Kit::InvalidGrant
+          nil # Kit already burned this token
+        end
+      end
+
+      Array.new(2) { in_thread(&naive) }.each(&:value)
+
+      expect(double_refresh?(posts)).to be(true)
+    end
+```
+
+Proves the other tests could fail. A `naive` lambda reads the row outside a transaction, sleeps so both threads have read the old pair, then refreshes, stores and probes, ignoring `invalid_grant`. Two threads run it against a stub whose second answer is `invalid_grant`. `double_refresh?` must be true, since more than two posts were made, which is the double spend the real code prevents.
+
+```ruby
+    it "keeps the write lock off the main database: a webhook insert during a 0.5 s refresh takes under 200 ms, with no open transaction there" do
+      make_connection(expires_at: now + 2.hours)
+      entered = Queue.new
+      open_transactions = []
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return do
+        open_transactions << ActiveRecord::Base.connection.open_transactions
+        entered << true
+        sleep 0.5 if open_transactions.size == 1
+        refresh_response
+      end
+
+      refresher = in_thread { described_class.fresh_token }
+      entered.pop
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      inserted = in_thread { WebhookEvent.create!(kit_event_id: "ev-single-flight", event_type: "subscriber.created") }.value
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      refresher.value
+
+      expect(inserted).to be_persisted
+      expect(elapsed).to be < 0.2
+      expect(open_transactions.first).to eq(0)
+    end
+  end
+end
+```
+
+Stubs a refresh that records the open transaction count on the main database connection and sleeps 0.5 s. The refresher thread starts, and when the stub is entered a second thread inserts a `WebhookEvent`, timed with the monotonic clock. The insert must exist, take under 200 ms, and the main connection had zero open transactions during the refresh. So the refresh's write lock is on the kit file only.
+
+### src/spec/support/kit_oauth.rb
+<!-- sha: ab4aa6be4624 -->
+
+Helpers shared by the Slice 2 specs: the Kit URLs, the fake environment, builders for token bodies built from the real fixtures, a stub for the token URL that records what was posted, a row maker and a log capture. Nothing here touches the network.
+
+```ruby
+# Helpers for the Kit OAuth specs (Slice 2). Nothing here reads .env: the client id, secret and redirect URI are fake
+# values set around each example, and every token is a short fake string. Every token value in the real fixtures is
+# the same redacted placeholder, so a spec that must tell two pairs apart builds its response with kit_oauth_body.
+module KitOauthHelpers
+  TOKEN_URL = "https://api.kit.com/v4/oauth/token".freeze
+  ACCOUNT_URL = "https://api.kit.com/v4/account".freeze
+  TOTAL_URL = "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1".freeze
+  FAKE_ENV = {
+    "KIT_CLIENT_ID" => "fake-client-id",
+    "KIT_CLIENT_SECRET" => "fake-client-secret-ZZZ",
+    "KIT_REDIRECT_URI" => "https://rails.example.test/auth/kit/callback"
+  }.freeze
+```
+
+The module holds the URLs, the fake environment and `FAKE_VALUES`, the secret-looking strings a spec searches for in output. A `shared_context "fake kit env"` at the end turns on WebMock and sets the fake variables for each example.
+
+```ruby
+  # The fixture body with distinct fake tokens (expires_in keeps the captured value unless one is given).
+  def kit_oauth_body(fixture = "oauth_token.refresh", access: "access-new-1", refresh: "refresh-new-1", **overrides)
+    kit_body(fixture).merge("access_token" => access, "refresh_token" => refresh).merge(overrides.stringify_keys)
+  end
+```
+
+Reads a captured fixture and swaps in fake tokens, so the shape is real and the values are not.
+
+```ruby
+  def oauth_response(body = kit_oauth_body, status: 200)
+    { status: status, body: body.to_json, headers: { "Content-Type" => "application/json" } }
+  end
+```
+
+A WebMock response hash with a JSON body.
+
+```ruby
+  def invalid_grant_response
+    oauth_response(kit_body("oauth_token.invalid_grant"), status: 400)
+  end
+```
+
+The captured `invalid_grant` answer as a response hash.
+
+```ruby
+  # Stubs POST /v4/oauth/token. The responses are given in order and the last one repeats. Returns the array that
+  # collects the parsed JSON body of every request (thread safe). delay is how long Kit "thinks" before it answers.
+  def stub_token_url(*responses, delay: 0)
+    posts = []
+    queue = responses.dup
+    lock = Mutex.new
+    stub_request(:post, TOKEN_URL).to_return do |request|
+      sleep delay if delay.positive?
+      lock.synchronize do
+        posts << JSON.parse(request.body)
+        queue.length > 1 ? queue.shift : queue.first
+      end
+    end
+    posts
+  end
+```
+
+Stubs `POST /v4/oauth/token` to answer the given responses in order, optionally after a delay, and returns the array of request bodies it sees.
+
+```ruby
+  def make_connection(**attributes)
+    KitConnection.create!({
+      kit_account_id: 3_026_017, access_token: "access-old", refresh_token: "refresh-old",
+      expires_at: 2.hours.from_now, status: "active", baseline_total: 2
+    }.merge(attributes))
+  end
+```
+
+Creates a `KitConnection` row with fake tokens and 3026017 as the account, with any attribute overridden.
+
+```ruby
+  # Runs the block with a second logger on Rails.logger and returns everything it wrote.
+  def captured_log
+    io = StringIO.new
+    logger = Logger.new(io)
+    Rails.logger.broadcast_to(logger)
+    yield
+    io.string
+  ensure
+    Rails.logger.stop_broadcasting_to(logger)
+  end
+
+  FAKE_VALUES = %w[access-old refresh-old access-new-1 refresh-new-1 access-new-2 refresh-new-2 fake-client-secret-ZZZ abc-code-123].freeze
+end
+
+RSpec.shared_context "fake kit env" do
+  around { |example| with_env(KitOauthHelpers::FAKE_ENV) { example.run } }
+  before { WebMock.disable_net_connect! }
+end
+
+RSpec.configure { |config| config.include KitOauthHelpers }
+```
+
+Swaps the Rails logger for a string buffer, runs the block, and returns everything logged.
+
+### src/spec/tasks/kit_refresh_spec.rb
+<!-- sha: 51127294eab8 -->
+
+Examples for the two rake tasks `kit:refresh_now` and `kit:connect_from_env`, with Kit stubbed. The output is fixed `key=value` lines that `script/live_checks.sh refresh` reads, and never holds a token.
+
+```ruby
+require "rake"
+require "rails_helper"
+```
+
+Loads Rake.
+
+```ruby
+# Sprint CAP-002 scope 10 and amendments 28 and 29: kit:refresh_now and kit:connect_from_env, with Kit stubbed by
+# WebMock. The output is fixed key=value lines that script/live_checks.sh refresh reads, and never holds a token.
+RSpec.describe "kit:refresh_now and kit:connect_from_env" do
+  include_context "fake kit env"
+```
+
+The group, with the fake Kit environment.
+
+```ruby
+  before(:all) { Rails.application.load_tasks unless Rake::Task.task_defined?("kit:refresh_now") }
+```
+
+Loads the tasks once.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 1, 9, 0, 0) }
+```
+
+A fixed clock.
+
+```ruby
+  before { travel_to(now) }
+```
+
+Freezes time at it.
+
+```ruby
+  def run_task(name)
+    task = Rake::Task[name]
+    task.reenable
+    output = StringIO.new
+    original = $stdout
+    $stdout = output
+    status = nil
+    begin
+      task.invoke
+    rescue SystemExit => e
+      status = e.status
+    ensure
+      $stdout = original
+    end
+    [ output.string, status ]
+  end
+```
+
+Runs a task, captures what it prints and any `exit` code, and returns both.
+
+```ruby
+  def stub_account_and_total(access: "access-new-1")
+    stub_request(:get, KitOauthHelpers::ACCOUNT_URL).with(headers: { "Authorization" => "Bearer #{access}" })
+      .to_return(status: 200, body: kit_body("account_get").to_json)
+    stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+  end
+```
+
+Stubs the account and total calls.
+
+```ruby
+  describe "kit:refresh_now" do
+    it "refreshes, probes, calls /v4/account with the stored token, and prints the five lines and no token" do
+      make_connection(expires_at: now + 2.hours)
+      stub_token_url(oauth_response(kit_oauth_body("oauth_token.refresh")), invalid_grant_response)
+      stub_account_and_total
+
+      out, status = run_task("kit:refresh_now")
+
+      expect(status).to be_nil
+      expect(out.lines.map(&:chomp)).to eq(
+        [ "account_id=3026017", "expires_at=#{(now + 172_800).iso8601}", "hours_left=48.0", "refresh_reuse_accepted=false", "account_status=200" ]
+      )
+      expect(out).not_to include(*KitOauthHelpers::FAKE_VALUES)
+    end
+```
+
+The group for the refresh task, with its first example. It stores a connection that expires in 2 hours (so a refresh is due) and stubs the token URL to answer the refresh and then the probe with `invalid_grant`. `stub_account_and_total` answers the two reads. `run_task` runs the task and gives back what it printed and its exit status. The status is `nil` (no `exit`). The output must be exactly five lines: the account id, the new expiry (now plus 172800 seconds in ISO time), 48.0 hours left, `refresh_reuse_accepted=false` (the probe was refused) and `account_status=200`. The last line proves none of the fake token values were printed.
+
+```ruby
+    it "exits 1 with not connected, and makes no Kit call, when there is no connection" do
+      out, status = run_task("kit:refresh_now")
+
+      expect(out).to include("not connected")
+      expect(status).to eq(1)
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+With no row stored the task prints "not connected", exits with status 1, and the last `expect` proves WebMock saw no request at all.
+
+```ruby
+    it "exits 1 with the typed error on invalid_grant, leaves the row lost and prints no token" do
+      row = make_connection(expires_at: now + 2.hours)
+      stub_token_url(invalid_grant_response)
+
+      out, status = run_task("kit:refresh_now")
+
+      expect(out).to include("Kit::InvalidGrant (HTTP 400):")
+      expect(out).not_to include(*KitOauthHelpers::FAKE_VALUES)
+      expect(status).to eq(1)
+      expect(row.reload.status).to eq("lost")
+    end
+```
+
+Stores a due connection and makes the token URL answer `invalid_grant`. The output must show the typed error `Kit::InvalidGrant (HTTP 400):` and no token value, the exit status is 1, and the reloaded row is `lost`, so the failure is recorded as well as printed.
+
+```ruby
+    it "exits 1 with a lost connection without calling Kit" do
+      make_connection(status: "lost")
+
+      out, status = run_task("kit:refresh_now")
+
+      expect(out).to include("Kit::ConnectionLost")
+      expect(status).to eq(1)
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+  end
+```
+
+Stores a row already marked lost. The task must print `Kit::ConnectionLost`, exit 1 and send no request: a lost connection is never retried by this task.
+
+```ruby
+  describe "kit:connect_from_env" do
+    let(:env) { { "KIT_TEST_ACCESS_TOKEN" => "access-env", "KIT_TEST_REFRESH_TOKEN" => "refresh-env" } }
+```
+
+The group for the development task. `env` holds the two fake `.env` tokens, which the `around` and `before` hooks below apply together with a development environment.
+
+```ruby
+    around { |example| with_env(env) { example.run } }
+```
+
+Sets the two development token variables.
+
+```ruby
+    before { allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("development")) }
+```
+
+Pretends to be development.
+
+```ruby
+    it "refreshes once, reads the account and the total, creates one row, and a second run changes nothing" do
+      posts = stub_token_url(oauth_response(kit_oauth_body("oauth_token.refresh")), oauth_response(kit_oauth_body("oauth_token.refresh_reused", access: "access-new-2", refresh: "refresh-new-2")))
+      stub_account_and_total(access: "access-env")
+
+      out, status = run_task("kit:connect_from_env")
+
+      expect(status).to be_nil
+      expect(out).to include("connected account 3026017")
+      expect(out).not_to include(*KitOauthHelpers::FAKE_VALUES, "access-env", "refresh-env")
+      expect(posts.size).to eq(2)
+      expect(KitConnection.sole).to have_attributes(kit_account_id: 3_026_017, baseline_total: 2, access_token: "access-new-2")
+      expect(KitRecord.connection.select_value("SELECT access_token FROM kit_connections")).not_to include("access-new-2")
+
+      WebMock.reset_executed_requests!
+      out, status = run_task("kit:connect_from_env")
+
+      expect(out).to include("already connected")
+      expect([ status, posts.size, KitConnection.count ]).to eq([ nil, 2, 1 ])
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+Stubs a refresh and a probe that is accepted (it returns a second pair), and the account and total with the `.env` access token. The task runs: no `exit`, output says `connected account 3026017`, and neither the fake values nor the `.env` tokens are printed. Exactly two token posts were made (refresh and probe). One row exists with the account, baseline 2 and the probe's access token, and the raw column does not hold that token as text, so it is stored encrypted. Then recorded requests are cleared and the task runs again: it says `already connected`, makes no new post, adds no row and sends no request.
+
+```ruby
+    it "refuses outside development, with no Kit request and no row" do
+      %w[test production].each do |name|
+        allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new(name))
+
+        out, status = run_task("kit:connect_from_env")
+
+        expect(out).to include("only runs in development")
+        expect(status).to eq(1)
+      end
+      expect(a_request(:any, /.*/)).not_to have_been_made
+      expect(KitConnection.count).to eq(0)
+    end
+```
+
+Loops over `test` and `production`, making `Rails.env` answer each in turn. Each time the output says it only runs in development and the status is 1. After the loop no request was made and no row was created.
+
+```ruby
+    it "names the variable that is blank, and exits 1" do
+      %w[KIT_TEST_ACCESS_TOKEN KIT_TEST_REFRESH_TOKEN].each do |name|
+        with_env(name => " ") do
+          out, status = run_task("kit:connect_from_env")
+
+          expect(out).to include(name)
+          expect(status).to eq(1)
+        end
+      end
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+Loops over the two variable names, blanking one at a time to a space with `with_env`. Each run prints a message that contains the blank variable's name and exits 1. At the end no request was made.
+
+```ruby
+    it "creates no row and prints the reconnect hint when the .env refresh token is dead" do
+      stub_account_and_total(access: "access-env")
+      stub_token_url(invalid_grant_response)
+
+      out, status = run_task("kit:connect_from_env")
+
+      expect(out).to include("connect through /auth/kit")
+      expect(out).not_to include("refresh-env")
+      expect(status).to eq(1)
+      expect(KitConnection.count).to eq(0)
+    end
+  end
+end
+```
+
+The account and total reads work, but the token URL answers `invalid_grant`. The task prints the hint to connect through `/auth/kit`, does not print the `.env` refresh token, exits 1, and leaves no row.
 

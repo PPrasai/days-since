@@ -16,3 +16,5 @@
 {"ts": "2026-11-30T12:52:17+00:00", "item": "AC-040", "capability": "CAP-005", "verdict": "pass", "live": false, "actor": "evaluator:opus", "evidence": ".aeom/evidence/eval-CAP-001/eval-CAP-001-20261130T1255Z.md"}
 {"ts": "2026-11-30T12:52:18+00:00", "item": "AC-051", "capability": "CAP-006", "verdict": "pass", "live": false, "actor": "evaluator:opus", "evidence": ".aeom/evidence/eval-CAP-001/eval-CAP-001-20261130T1255Z.md"}
 {"ts": "2026-11-30T12:52:19+00:00", "item": "AC-053", "capability": "CAP-006", "verdict": "pass", "live": false, "actor": "evaluator:opus", "evidence": ".aeom/evidence/eval-CAP-001/eval-CAP-001-20261130T1255Z.md"}
+{"ts": "2026-11-30T16:42:14+00:00", "item": "AC-011", "capability": "CAP-002", "verdict": "pass", "live": false, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-CAP-002/eval-CAP-002-20261130T1642Z.md"}
+{"ts": "2026-11-30T16:42:14+00:00", "item": "AC-013", "capability": "CAP-002", "verdict": "pass", "live": false, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-CAP-002/eval-CAP-002-20261130T1642Z.md"}

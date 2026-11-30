@@ -3,18 +3,13 @@
 Everything that talks to Kit lives here, and only here. The rule is checked by `spec/architecture/boundaries_spec.rb`.
 
 ### src/app/lib/kit.rb
-<!-- sha: cce71fe3fd21 -->
+<!-- sha: 89cb45a56e19 -->
 
 The `Kit` module and the error classes. Rails loads `app/lib` automatically (autoloading), and it expects the file `kit.rb` to define a constant called `Kit`. This file holds the errors. `kit/client.rb`, `kit/timing.rb`, `kit/rate_counter.rb` and `kit/response_shapes.rb` hold the rest. See [autoloading](../02-rails.md).
 
 ```ruby
 # Everything that talks to Kit lives in this module (app/lib/kit/). Nothing else in app/ may name
 # api.kit.com or Faraday: spec/architecture/boundaries_spec.rb enforces it (CON-001 I-09).
-```
-
-The top comment states the rule: only this folder names `api.kit.com` or Faraday. A spec (`boundaries_spec`) enforces it.
-
-```ruby
 module Kit
 ```
 
@@ -22,54 +17,24 @@ module Kit
 
 ```ruby
   # Base class, so a caller can rescue "anything Kit did" in one line.
-```
-
-A comment: the base class lets a caller rescue "anything Kit did" in one line.
-
-```ruby
   class Error < StandardError
+    attr_reader :status
 ```
 
 `Kit::Error` is the parent of every error we raise for Kit. It inherits from `StandardError`, Ruby's normal base for errors.
 
 ```ruby
-    attr_reader :status
-```
-
-`attr_reader :status` makes a getter method for `@status`: the HTTP status, when there was one.
-
-```ruby
     def initialize(message = nil, status: nil)
+      super(message)
+      @status = status
+    end
+  end
 ```
 
 `initialize` is the constructor. The message is optional, and `status:` is an optional keyword argument.
 
 ```ruby
-      super(message)
-```
-
-`super(message)` passes the message to Ruby's own error class.
-
-```ruby
-      @status = status
-```
-
-It remembers the status.
-
-```ruby
-    end
-  end
-```
-
-`end` closes `Error`.
-
-```ruby
   # 401: the token is wrong, revoked or expired.
-```
-
-A comment: 401 means the token is wrong, revoked or expired.
-
-```ruby
   class Unauthorized < Error; end
 ```
 
@@ -77,11 +42,6 @@ A comment: 401 means the token is wrong, revoked or expired.
 
 ```ruby
   # 422: Kit rejected what we sent. The message is Kit's own, joined with "; ".
-```
-
-A comment: 422 means Kit rejected what we sent. The message is Kit's own, joined with `; `.
-
-```ruby
   class Unprocessable < Error; end
 ```
 
@@ -89,157 +49,88 @@ A comment: 422 means Kit rejected what we sent. The message is Kit's own, joined
 
 ```ruby
   # 429: slow down. retry_after is in seconds.
-```
-
-A comment: 429 means slow down. `retry_after` is in seconds.
-
-```ruby
   class RateLimited < Error
+    attr_reader :retry_after
 ```
 
 `RateLimited` adds one more value.
 
 ```ruby
-    attr_reader :retry_after
-```
-
-A getter for `retry_after`.
-
-```ruby
     def initialize(message = nil, status: 429, retry_after: Client::DEFAULT_RETRY_AFTER)
+      super(message, status: status)
+      @retry_after = retry_after
+    end
+  end
 ```
 
 Its constructor has defaults: status 429 and `Client::DEFAULT_RETRY_AFTER` (60). The default is evaluated when the error is made, so `Client` is looked up then, and Rails autoloads it if needed.
 
 ```ruby
-      super(message, status: status)
-```
-
-It passes the message and status up to `Error`.
-
-```ruby
-      @retry_after = retry_after
-```
-
-It remembers the seconds to wait.
-
-```ruby
-    end
-  end
-```
-
-`end` closes `RateLimited`.
-
-```ruby
-  # No Kit connection exists yet, so there is no token to call Kit with. Part A of Slice 4 raises it from
-  # Canary::KitAccess.client; Slice 2 stops raising it once a connection is stored.
+  # No Kit connection exists yet, so there is no token to call Kit with. Kit::TokenManager raises it until the owner
+  # has connected through /auth/kit.
   class NotConnected < Error; end
 ```
 
-Slice 4. A comment, then `NotConnected`: no Kit connection exists yet, so there is no token to call Kit with. `Canary::KitAccess.client` raises it. Slice 2 stops raising it once a connection is stored.
+`NotConnected`: no connection has been stored yet, so there is no token. `Kit::TokenManager` raises it until the owner has connected.
+
+```ruby
+  # The stored connection is marked lost (Kit refused the refresh token with invalid_grant). Nothing is sent to Kit
+  # until the owner connects again through /auth/kit (CON-001 I-07).
+  class ConnectionLost < Error; end
+```
+
+`ConnectionLost`: the stored connection is marked lost. Nothing is sent to Kit until the owner connects again through `/auth/kit`.
+
+```ruby
+  # 400 with error "invalid_grant" on the token URL: the code or the refresh token is no longer valid. The message
+  # is Kit's own error_description and nothing else.
+  class InvalidGrant < Error; end
+```
+
+`InvalidGrant`: a 400 with `invalid_grant` on the token URL. The message is Kit's own `error_description` and nothing else.
 
 ```ruby
   # 5xx, timeouts, connection failures: Kit (or the network) is not answering properly. kind says which, when no
   # HTTP status came back: :timeout (a connect or read timeout) or :no_answer (refused, reset, unknown host). It is
   # decided from the exception class, never from message text.
-```
-
-A comment (review fix 11): `Unavailable` covers 5xx, timeouts and connection failures, that is, Kit or the network is not answering properly. `kind` says which when no HTTP status came back: `:timeout` or `:no_answer`. It is decided from the exception class and never from message text.
-
-```ruby
   class Unavailable < Error
+    attr_reader :kind
 ```
 
 `Unavailable` is now a class with a body.
 
 ```ruby
-    attr_reader :kind
-```
-
-A getter for `kind`.
-
-```ruby
     def initialize(message = nil, status: nil, kind: nil)
+      super(message, status: status)
+      @kind = kind
+    end
+  end
 ```
 
 The constructor takes the message, the optional status and the optional `kind`.
 
 ```ruby
-      super(message, status: status)
-```
-
-It passes the message and status up.
-
-```ruby
-      @kind = kind
-```
-
-It remembers the kind. A 5xx has a status and no kind.
-
-```ruby
-    end
-  end
-```
-
-`end` closes `Unavailable`.
-
-```ruby
   # A 2xx answer whose body does not match the schema we recorded. paths lists the failing JSON pointers.
-```
-
-A comment: a 2xx answer whose body does not match the schema we recorded. `paths` lists the failing JSON pointers.
-
-```ruby
   class ShapeDrift < Error
+    attr_reader :shape, :paths
 ```
 
 `ShapeDrift` is the error the canary exists to catch.
 
 ```ruby
-    attr_reader :shape, :paths
-```
-
-Getters for the schema name and the list of failing paths.
-
-```ruby
     def initialize(shape:, paths:, detail: nil, status: nil)
+      @shape = shape
+      @paths = paths
+      super([ "response does not match #{shape} at #{paths.join(', ')}", detail ].compact.join(": "), status: status)
+    end
+  end
+end
 ```
 
 The constructor takes the schema name and the paths as required keywords, and an optional detail and status.
 
-```ruby
-      @shape = shape
-```
-
-It remembers the schema name.
-
-```ruby
-      @paths = paths
-```
-
-It remembers the paths.
-
-```ruby
-      super([ "response does not match #{shape} at #{paths.join(', ')}", detail ].compact.join(": "), status: status)
-```
-
-`super([...].compact.join(": "), ...)` builds one message from the first part and the optional detail. `compact` drops the detail if it is `nil`.
-
-```ruby
-    end
-  end
-```
-
-`end` closes `ShapeDrift`.
-
-```ruby
-end
-```
-
-`end` closes `module Kit`.
-
 ### src/app/lib/kit/client.rb
-<!-- sha: 1e0b11a6400b -->
+<!-- sha: 0f144986c5f9 -->
 
 The only place the app talks to Kit (CON-001). It returns a Hash that has passed the runtime schema, or raises one typed `Kit::Error`. It does not retry: jobs own retries. Slice 0 built `account`. Slice 4 added the five calls the canary checks need, and the review fixes added the timeout kind. See [Faraday](../02-rails.md).
 
@@ -258,111 +149,44 @@ module Kit
 ```ruby
   # The only place the app talks to Kit (CON-001). Slice 0 built #account; Slice 4 adds the five the canary checks need.
   # It returns a Hash that has passed the runtime schema, or raises one typed Kit::Error. No retries here: jobs own them.
-```
-
-A comment: the client is the only place the app talks to Kit, and it never retries.
-
-```ruby
   class Client
-```
+    include ErrorMapping
 
-`class Client` starts the class.
-
-```ruby
     BASE_URL = "https://api.kit.com".freeze
     OPEN_TIMEOUT = 5 # seconds to connect
     READ_TIMEOUT = 10 # seconds to wait for the answer
-    DEFAULT_RETRY_AFTER = 60 # seconds, when a 429 has no Retry-After header
-    RETRY_AFTER_RANGE = (1..3600) # a Retry-After outside this is clamped
+    # Kept here because other code names them as Kit::Client constants; the mapping itself is in ErrorMapping.
+    DEFAULT_RETRY_AFTER = ErrorMapping::DEFAULT_RETRY_AFTER
+    RETRY_AFTER_RANGE = ErrorMapping::RETRY_AFTER_RANGE
 ```
 
-Constants (names in capitals). `.freeze` makes the string unchangeable. The timeouts are the numbers from CON-001 section 2.1: wait 5 seconds to connect and 10 seconds for an answer. `DEFAULT_RETRY_AFTER` is used when a 429 has no header, and a `Retry-After` outside `1..3600` is clamped.
+The client for the Kit API v4. It includes `ErrorMapping`, so its status rules are shared with `Kit::OAuth`; the old private mapping methods moved there. The constants alias the module's retry values so existing callers keep working.
 
 ```ruby
-    attr_reader :connection, :last_status
+    attr_reader :connection
 ```
 
-Two getters. `connection` is public so a spec can check the timeouts on the real Faraday object. `last_status` holds the HTTP status of the latest call, so `kit:ping` can print it.
+The Faraday connection, readable for specs.
 
 ```ruby
     def initialize(access_token:, logger: Rails.logger)
+      @connection = Faraday.new(
+        url: BASE_URL,
+        headers: { "Authorization" => "Bearer #{access_token}", "Accept" => "application/json" },
+        request: { open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT }
+      ) do |f|
+        f.use Kit::RateCounter
+        f.use Kit::Timing, logger: logger
+        f.request :json
+        f.adapter Faraday.default_adapter
+      end
+    end
 ```
 
 The constructor. `access_token:` is a required keyword argument. `logger: Rails.logger` is optional and defaults to the Rails logger.
 
 ```ruby
-      @connection = Faraday.new(
-```
-
-`Faraday.new(...)` builds the connection.
-
-```ruby
-        url: BASE_URL,
-```
-
-The base URL.
-
-```ruby
-        headers: { "Authorization" => "Bearer #{access_token}", "Accept" => "application/json" },
-```
-
-Two headers: the bearer token and `Accept: application/json`.
-
-```ruby
-        request: { open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT }
-```
-
-The two timeouts.
-
-```ruby
-      ) do |f|
-```
-
-The block lists the middleware, the layers every request passes through.
-
-```ruby
-        f.use Kit::RateCounter
-```
-
-`Kit::RateCounter` counts each call per minute (Slice 4). It is first, so failed calls and timeouts count too.
-
-```ruby
-        f.use Kit::Timing, logger: logger
-```
-
-`Kit::Timing` logs the status and the time of each call, without the URL query, headers or body.
-
-```ruby
-        f.request :json
-```
-
-`f.request :json` turns a hash body into JSON for the POST.
-
-```ruby
-        f.adapter Faraday.default_adapter
-```
-
-The adapter, the part that really sends the request. WebMock replaces it in specs.
-
-```ruby
-      end
-```
-
-`end` closes the block.
-
-```ruby
-    end
-```
-
-`end` closes the constructor.
-
-```ruby
     # GET /v4/account (endpoint id kit.account.get)
-```
-
-A comment, then the public method `account`: `GET /v4/account`. It calls the private `get` with the path and the schema it must pass.
-
-```ruby
     def account
       get("/v4/account", ResponseShapes::ACCOUNT_GET)
     end
@@ -372,11 +196,6 @@ A comment, then the public method `account`: `GET /v4/account`. It calls the pri
 
 ```ruby
     # GET /v4/subscribers?include_total_count=true&per_page=1 (endpoint id kit.subscribers.list_total). Returns the count.
-```
-
-A comment, then `subscriber_total`: `GET /v4/subscribers?include_total_count=true&per_page=1`. It returns the count only.
-
-```ruby
     def subscriber_total
       body = get("/v4/subscribers?include_total_count=true&per_page=1", ResponseShapes::SUBSCRIBERS_LIST_TOTAL)
       body.dig("pagination", "total_count")
@@ -387,11 +206,6 @@ It reads the number out of the checked body with `dig`, which returns `nil` inst
 
 ```ruby
     # GET /v4/subscribers (endpoint id kit.subscribers.list). after is the cursor from a previous page.
-```
-
-A comment, then `subscribers`: the subscriber list. `after` is the cursor from a previous page.
-
-```ruby
     def subscribers(after: nil)
       get("/v4/subscribers", ResponseShapes::SUBSCRIBERS_LIST, params: { after: after }.compact)
     end
@@ -401,11 +215,6 @@ A comment, then `subscribers`: the subscriber list. `after` is the cursor from a
 
 ```ruby
     # GET /v4/tags (endpoint id kit.tags.list)
-```
-
-A comment, then `tags`: `GET /v4/tags`.
-
-```ruby
     def tags
       get("/v4/tags", ResponseShapes::TAGS_LIST)
     end
@@ -415,11 +224,6 @@ A comment, then `tags`: `GET /v4/tags`.
 
 ```ruby
     # GET /v4/webhook_endpoints (endpoint id kit.webhook_endpoints.list)
-```
-
-A comment, then `webhook_endpoints`: `GET /v4/webhook_endpoints`.
-
-```ruby
     def webhook_endpoints
       get("/v4/webhook_endpoints", ResponseShapes::WEBHOOK_ENDPOINTS_LIST)
     end
@@ -429,11 +233,6 @@ A comment, then `webhook_endpoints`: `GET /v4/webhook_endpoints`.
 
 ```ruby
     # POST /v4/subscribers (endpoint id kit.subscribers.create). Kit answers 201 with the new subscriber.
-```
-
-A comment, then `create_subscriber`: `POST /v4/subscribers`. Kit answers 201 with the new subscriber.
-
-```ruby
     def create_subscriber(email:, first_name:)
       post("/v4/subscribers", { email_address: email, first_name: first_name }, ResponseShapes::SUBSCRIBERS_CREATE)
     end
@@ -459,283 +258,14 @@ It sends the email and first name and checks the answer against its own schema.
     def post(path, body, shape)
       call(shape) { connection.post(path, body) }
     end
+  end
+end
 ```
 
 `post` does the same for a POST with a body.
 
-```ruby
-    # One request, parsed through its schema, with Faraday failures turned into Kit::Unavailable.
-```
-
-A comment: one request, parsed through its schema, with Faraday failures turned into `Kit::Unavailable`.
-
-```ruby
-    def call(shape)
-```
-
-`call` takes the shape and a block that makes the request.
-
-```ruby
-      response = yield
-```
-
-`yield` runs the block and gets the response.
-
-```ruby
-      @last_status = response.status
-```
-
-It remembers the status.
-
-```ruby
-      raise_for_status!(response)
-```
-
-`raise_for_status!` raises a typed error for any bad status.
-
-```ruby
-      ResponseShapes.check!(shape, parse(response, shape), status: response.status)
-```
-
-It parses the body and checks it against the schema. A body that is wrong raises `ShapeDrift`.
-
-```ruby
-    rescue Faraday::TimeoutError, Faraday::ConnectionFailed => e
-```
-
-A `rescue` at the end of a method catches errors from the whole method. This one takes the two failures where Kit did not answer: a timeout, or a failed connection.
-
-```ruby
-      @last_status = nil
-```
-
-It forgets the status, because there was none.
-
-```ruby
-      raise Unavailable.new("Kit did not answer: #{e.class.name.demodulize}", kind: timeout?(e) ? :timeout : :no_answer)
-```
-
-It raises `Unavailable` with the error class name only, and the `kind`: `:timeout` when `timeout?` says so, else `:no_answer`. No message text and no URL are kept.
-
-```ruby
-    rescue Faraday::Error => e
-```
-
-Any other Faraday error is caught here.
-
-```ruby
-      @last_status = nil
-```
-
-It also forgets the status.
-
-```ruby
-      raise Unavailable, "Kit call failed: #{e.class.name.demodulize}"
-```
-
-It raises a plain `Unavailable` with the class name and no kind.
-
-```ruby
-    end
-```
-
-`end` closes `call`.
-
-```ruby
-    # A read timeout is Faraday::TimeoutError. A connect timeout arrives as Faraday::ConnectionFailed whose cause is a
-    # timeout class (Net::OpenTimeout). The class decides, the message text never does.
-```
-
-A comment (review fix 11): a read timeout is `Faraday::TimeoutError`. A connect timeout arrives as `Faraday::ConnectionFailed` whose cause is a timeout class (`Net::OpenTimeout`). The class decides, the message text never does.
-
-```ruby
-    def timeout?(error)
-```
-
-`timeout?` takes the error.
-
-```ruby
-      error.is_a?(Faraday::TimeoutError) || error.cause.is_a?(Timeout::Error)
-```
-
-It is true for a Faraday timeout, or when the error's `cause` is a `Timeout::Error`.
-
-```ruby
-    end
-```
-
-`end` closes `timeout?`.
-
-```ruby
-    # CON-001 section 2.1. A 2xx falls through to the schema check. Any other status is a plain Kit::Error.
-```
-
-A comment: the error table from CON-001 section 2.1.
-
-```ruby
-    def raise_for_status!(response)
-```
-
-`raise_for_status!` takes the response.
-
-```ruby
-      case response.status
-```
-
-A `case` on the status.
-
-```ruby
-      when 401 then raise Unauthorized.new(error_message(response), status: 401)
-```
-
-401 raises `Unauthorized` with Kit's message.
-
-```ruby
-      when 422 then raise Unprocessable.new(error_message(response), status: 422)
-```
-
-422 raises `Unprocessable` with Kit's message.
-
-```ruby
-      when 429 then raise RateLimited.new("Kit rate limit", retry_after: retry_after(response))
-```
-
-429 raises `RateLimited` with the wait time from the header.
-
-```ruby
-      when 500..599 then raise Unavailable.new("Kit answered #{response.status}", status: response.status)
-```
-
-Any status from 500 to 599 raises `Unavailable`: Kit is down. It keeps the status.
-
-```ruby
-      when 200..299 then nil
-```
-
-A 2xx does nothing (`nil`) and falls through to the schema check.
-
-```ruby
-      else raise Error.new("Kit answered #{response.status}, which the contract does not list", status: response.status)
-```
-
-Any other status (a 403, say) raises a plain `Kit::Error`.
-
-```ruby
-      end
-```
-
-`end` closes the `case`.
-
-```ruby
-    end
-```
-
-`end` closes the method.
-
-```ruby
-    def retry_after(response)
-```
-
-`retry_after` reads the header.
-
-```ruby
-      seconds = Integer(response.headers["Retry-After"], exception: false) || DEFAULT_RETRY_AFTER
-```
-
-`Integer(..., exception: false)` returns `nil` instead of raising when the text is not a number, and `||` then uses the 60 second default.
-
-```ruby
-      seconds.clamp(RETRY_AFTER_RANGE.min, RETRY_AFTER_RANGE.max)
-```
-
-`clamp` keeps the number inside `1..3600`.
-
-```ruby
-    end
-```
-
-`end` closes the method.
-
-```ruby
-    def error_message(response)
-```
-
-`error_message` pulls the message out of an error body.
-
-```ruby
-      body = ResponseShapes.check!(ResponseShapes::KIT_ERRORS, JSON.parse(response.body))
-```
-
-The body must itself match the `KIT_ERRORS` schema.
-
-```ruby
-      body["errors"].join("; ")
-```
-
-It joins several messages with `; `.
-
-```ruby
-    rescue JSON::ParserError, ShapeDrift
-```
-
-The `rescue` keeps a broken error body from hiding the real problem.
-
-```ruby
-      "Kit answered #{response.status} with an unexpected body"
-```
-
-In that case it uses a plain message with the status.
-
-```ruby
-    end
-```
-
-`end` closes the method.
-
-```ruby
-    def parse(response, shape)
-```
-
-`parse` turns the response text into Ruby data.
-
-```ruby
-      JSON.parse(response.body)
-```
-
-`JSON.parse` does it.
-
-```ruby
-    rescue JSON::ParserError
-```
-
-If the text is not JSON at all (an HTML maintenance page), it rescues the parse error.
-
-```ruby
-      raise ShapeDrift.new(shape: ResponseShapes::NAMES.fetch(shape), paths: [ "" ], detail: "body is not JSON", status: response.status)
-```
-
-It raises `ShapeDrift` with an empty path list and the detail "body is not JSON".
-
-```ruby
-    end
-```
-
-`end` closes `parse`.
-
-```ruby
-  end
-```
-
-`end` closes the class.
-
-```ruby
-end
-```
-
-`end` closes the module.
-
 ### src/app/lib/kit/response_shapes.rb
-<!-- sha: 8f4f4624356f -->
+<!-- sha: cb15ab5def96 -->
 
 The runtime schema check. The JSON Schemas are the files in `config/contracts/`, which are byte copies of the contracts and are guarded by `script/contracts.py check`. This file loads them and gives one method, `check!`, that either returns the body or raises `ShapeDrift`. The rule is "parse, never cast". See [the contracts](../04-our-app.md#the-contracts-and-their-schemas).
 
@@ -747,48 +277,78 @@ Loads the `json_schemer` gem.
 
 ```ruby
 module Kit
-  # The runtime check for every Kit response. The schemas are the files in config/contracts/, which
-  # script/contracts.py copies byte for byte from the frozen contracts. We never cast a body.
-  module ResponseShapes
-    DIR = Rails.root.join("config/contracts")
-
-    def self.schema_from(file)
-      JSONSchemer.schema(DIR.join("#{file}.schema.json"))
-    end
 ```
 
 Opens `Kit` and then a nested module, `ResponseShapes`. A module with `def self.something` methods is Ruby's way of grouping plain functions. `DIR` is the schema folder, built from `Rails.root`. `schema_from` reads one schema file and gives back a schema object that can validate data. It is defined before the constants because the constants use it as soon as the file loads.
 
 ```ruby
+  # The runtime check for every Kit response. The schemas are the files in config/contracts/, which
+  # script/contracts.py copies byte for byte from the frozen contracts. We never cast a body.
+  module ResponseShapes
+    DIR = Rails.root.join("config/contracts")
+```
+
+The runtime check for every Kit body. One constant per schema in `config/contracts/`; this slice adds `OAUTH_TOKEN`, `OAUTH_REFRESH` and `OAUTH_ERROR` and their names.
+
+```ruby
+    def self.schema_from(file)
+      JSONSchemer.schema(DIR.join("#{file}.schema.json"))
+    end
+
     # Each constant is named like the schema in CON-days-since-001 section 2. We load only the ones in use.
     ACCOUNT_GET = schema_from("account_get")
     KIT_ERRORS = schema_from("kit_errors")
+    SUBSCRIBERS_LIST = schema_from("subscribers_list")
+    SUBSCRIBERS_LIST_TOTAL = schema_from("subscribers_list_total")
+    SUBSCRIBERS_CREATE = schema_from("subscribers_create")
+    OAUTH_TOKEN = schema_from("oauth_token")
+    OAUTH_REFRESH = schema_from("oauth_refresh")
+    OAUTH_ERROR = schema_from("oauth_error")
+    TAGS_LIST = schema_from("tags_list")
+    WEBHOOK_ENDPOINTS_LIST = schema_from("webhook_endpoints_list")
 
-    NAMES = { ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS" }.freeze
+    NAMES = {
+      ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS", SUBSCRIBERS_LIST => "SUBSCRIBERS_LIST",
+      SUBSCRIBERS_LIST_TOTAL => "SUBSCRIBERS_LIST_TOTAL", SUBSCRIBERS_CREATE => "SUBSCRIBERS_CREATE",
+      TAGS_LIST => "TAGS_LIST", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
+      OAUTH_TOKEN => "OAUTH_TOKEN", OAUTH_REFRESH => "OAUTH_REFRESH", OAUTH_ERROR => "OAUTH_ERROR"
+    }.freeze
 ```
 
-`ACCOUNT_GET` and `KIT_ERRORS` are the two schemas Slice 0 needs, named like the schemas in CON-days-since-001 section 2. More arrive with their slices. `NAMES` is a hash from each schema object back to its name, used in error messages. Using the objects as hash keys works because each is one object created once.
+Loads one schema file by name.
 
 ```ruby
     # Returns the body when it matches; raises Kit::ShapeDrift (with the JSON paths that failed) when not.
-    def self.check!(shape, body, status: nil)
+    # secret: true is for bodies that carry tokens (the OAuth ones). json_schemer's messages can repeat the value
+    # that failed, so for those the error keeps the JSON pointers only.
+    def self.check!(shape, body, status: nil, secret: false)
       errors = shape.validate(body).to_a
       return body if errors.empty?
 
       raise ShapeDrift.new(
         shape: NAMES.fetch(shape),
-        paths: errors.map { |e| e["data_pointer"] }.uniq,
-        detail: errors.map { |e| e["error"] }.first(3).join("; "),
+        paths: errors.flat_map { |e| failing_paths(e) }.uniq,
+        detail: secret ? nil : errors.map { |e| e["error"] }.first(3).join("; "),
         status: status
       )
+    end
+```
+
+Returns the body when it matches the schema, else raises `ShapeDrift` with the failing JSON pointers. With `secret: true` (the OAuth bodies, which hold tokens) the error keeps the pointers only, because the validator's own message could repeat a value.
+
+```ruby
+    # The pointer of the object that failed, plus, for a missing required key, the pointer of the key itself
+    # ("/account/plan/on_trial"), so the evidence names the field and not only its parent. Values are never read.
+    def self.failing_paths(error)
+      pointer = error["data_pointer"]
+      missing = Array(error.dig("details", "missing_keys")).map { |key| "#{pointer}/#{key}" }
+      [ pointer, *missing ]
     end
   end
 end
 ```
 
-`check!` runs the schema over the body. `validate(body)` returns a lazy list of errors; `.to_a` forces it. No errors: return the body unchanged. Otherwise it raises `ShapeDrift` with the schema name, the JSON pointers where the data failed (`data_pointer`, such as `/account`), and the first three error texts as detail. The `!` in the name is a Ruby habit for "this raises on failure". The schemas allow extra fields, so a new field from Kit is not drift, but a missing or retyped one is.
-
-Slice 4 change: Slice 4 adds the schemas for the new endpoints. A missing required key is now reported with its own path (for example `/account/plan/on_trial`), not only its parent, so drift evidence names the field. Values are never read.
+The pointer of the object that failed, plus the pointer of each missing key. Values are never read.
 
 ### src/app/lib/kit/timing.rb
 <!-- sha: 46e4886081a7 -->
@@ -1086,4 +646,306 @@ end
 ```
 
 The `end`s close the class and the module.
+
+### src/app/lib/kit/error_mapping.rb
+<!-- sha: 89f575845b0b -->
+
+The rules for turning one Kit answer into a result or a typed error (CON-001 section 2.1). `Kit::Client` and `Kit::OAuth` both include it, so the two can never read the same status differently. The including class says whether it talks to the token URL by overriding `token_endpoint?`. See [errors](../03-kit.md).
+
+```ruby
+require "faraday"
+```
+
+Loads Faraday, because the rescue clauses name its error classes.
+
+```ruby
+module Kit
+```
+
+Opens the `Kit` namespace.
+
+```ruby
+  # CON-001 section 2.1, shared by Kit::Client and Kit::OAuth so the two can never map an answer differently.
+  # The including class provides #connection, uses #call for each request and says in #token_endpoint? whether the
+  # call goes to the OAuth token URL, where a 400 can mean invalid_grant. No retries here: jobs own them.
+  module ErrorMapping
+    DEFAULT_RETRY_AFTER = 60 # seconds, when a 429 has no Retry-After header
+    RETRY_AFTER_RANGE = (1..3600) # a Retry-After outside this is clamped
+```
+
+A module of shared methods. The two constants are the default wait when a 429 has no `Retry-After` and the range the wait is clamped to.
+
+```ruby
+    attr_reader :last_status
+```
+
+`last_status` is the HTTP status of the last answer, or `nil` after a timeout.
+
+```ruby
+    private
+```
+
+Everything below is private to the including class.
+
+```ruby
+    # One request, parsed through its schema, with Faraday failures turned into Kit::Unavailable.
+    def call(shape)
+      response = yield
+      @last_status = response.status
+      raise_for_status!(response)
+      ResponseShapes.check!(shape, parse(response, shape), status: response.status, secret: token_endpoint?)
+    rescue Faraday::TimeoutError, Faraday::ConnectionFailed => e
+      @last_status = nil
+      raise Unavailable.new("Kit did not answer: #{e.class.name.demodulize}", kind: timeout?(e) ? :timeout : :no_answer)
+    rescue Faraday::Error => e
+      @last_status = nil
+      raise Unavailable, "Kit call failed: #{e.class.name.demodulize}"
+    end
+```
+
+`call` runs the block (one request), records the status, raises for a bad status, parses the body and checks it against the schema. Faraday timeouts and connection failures become `Kit::Unavailable` with `kind` `:timeout` or `:no_answer`; any other Faraday error becomes a plain `Unavailable`.
+
+```ruby
+    def token_endpoint? = false
+```
+
+The default: this is not the token URL. `Kit::OAuth` overrides it with `true`.
+
+```ruby
+    # A read timeout is Faraday::TimeoutError. A connect timeout arrives as Faraday::ConnectionFailed whose cause is a
+    # timeout class (Net::OpenTimeout). The class decides, the message text never does.
+    def timeout?(error)
+      error.is_a?(Faraday::TimeoutError) || error.cause.is_a?(Timeout::Error)
+    end
+```
+
+Decides timeout versus no answer from the exception class and its cause, never from message text.
+
+```ruby
+    # A 2xx falls through to the schema check. Any other status is a plain Kit::Error.
+    def raise_for_status!(response)
+      case response.status
+      when 400 then raise_bad_request!(response)
+      when 401 then raise Unauthorized.new(unauthorized_message(response), status: 401)
+      when 422 then raise Unprocessable.new(error_message(response), status: 422)
+      when 429 then raise RateLimited.new("Kit rate limit", retry_after: retry_after(response))
+      when 500..599 then raise Unavailable.new("Kit answered #{response.status}", status: response.status)
+      when 200..299 then nil
+      else raise unlisted(response)
+      end
+    end
+```
+
+One `case` over the status: 400 goes to `raise_bad_request!`, 401 is `Unauthorized`, 422 is `Unprocessable`, 429 is `RateLimited`, 5xx is `Unavailable`, 2xx falls through, and anything else is a plain `Kit::Error`.
+
+```ruby
+    # On the token URL a 400 with error "invalid_grant" is InvalidGrant (message: Kit's error_description only).
+    # Any other 400, or one whose body does not match OAUTH_ERROR, is the plain unlisted-status error: no body text.
+    def raise_bad_request!(response)
+      grant = token_endpoint? && invalid_grant_body(response)
+      raise unlisted(response) unless grant
+
+      raise InvalidGrant.new(grant["error_description"].presence || "Kit refused the grant", status: 400)
+    end
+```
+
+On the token URL only, a 400 whose body says `invalid_grant` becomes `Kit::InvalidGrant`, carrying Kit's own `error_description`. Any other 400 is the plain unlisted-status error, with no body text in it.
+
+```ruby
+    def invalid_grant_body(response)
+      body = ResponseShapes.check!(ResponseShapes::OAUTH_ERROR, JSON.parse(response.body), secret: true)
+      body if body["error"] == "invalid_grant"
+    rescue JSON::ParserError, ShapeDrift
+      nil
+    end
+```
+
+Parses the 400 body and checks it against `OAUTH_ERROR` with `secret: true` (so a drift error holds no values). It answers the body only for `invalid_grant`, and `nil` for anything unreadable.
+
+```ruby
+    def unlisted(response)
+      Error.new("Kit answered #{response.status}, which the contract does not list", status: response.status)
+    end
+```
+
+Builds the error for a status the contract does not list. The message holds the number only.
+
+```ruby
+    # The token URL can answer 401 with an OAuth-shaped body (RFC 6749), so the message is fixed and the body is
+    # never read there.
+    def unauthorized_message(response)
+      token_endpoint? ? "Kit refused the client credentials" : error_message(response)
+    end
+```
+
+On the token URL a 401 means the client id or secret is wrong, so the message is fixed and the body is never read. Elsewhere it is Kit's own error text.
+
+```ruby
+    def retry_after(response)
+      seconds = Integer(response.headers["Retry-After"], exception: false) || DEFAULT_RETRY_AFTER
+      seconds.clamp(RETRY_AFTER_RANGE.min, RETRY_AFTER_RANGE.max)
+    end
+```
+
+Reads `Retry-After` as a whole number of seconds, falls back to 60, and clamps to 1 to 3600.
+
+```ruby
+    def error_message(response)
+      body = ResponseShapes.check!(ResponseShapes::KIT_ERRORS, JSON.parse(response.body))
+      body["errors"].join("; ")
+    rescue JSON::ParserError, ShapeDrift
+      "Kit answered #{response.status} with an unexpected body"
+    end
+```
+
+Joins Kit's `errors` array with `; `, or says the body was unexpected when it does not match `KIT_ERRORS`.
+
+```ruby
+    def parse(response, shape)
+      JSON.parse(response.body)
+    rescue JSON::ParserError
+      raise ShapeDrift.new(shape: ResponseShapes::NAMES.fetch(shape), paths: [ "" ], detail: "body is not JSON", status: response.status)
+    end
+  end
+end
+```
+
+`JSON.parse`, with a body that is not JSON turned into a `ShapeDrift` at path `""`.
+
+### src/app/lib/kit/oauth.rb
+<!-- sha: b4089ce1e20f -->
+
+The OAuth calls (CON-001 sections 1 and 1.2): the browser redirect URL, the code exchange and the token refresh. It lives next to `Kit::Client` because only `app/lib/kit/` may name Kit's hosts. Every call is `POST /v4/oauth/token` with a JSON body and no Bearer header. The client id, secret and redirect URI are read from the environment when a call is made, and never logged or put in an error. See [OAuth](../03-kit.md).
+
+```ruby
+require "faraday"
+```
+
+Loads Faraday.
+
+```ruby
+module Kit
+```
+
+The `Kit` namespace.
+
+```ruby
+  # The OAuth calls (CON-001 sections 1 and 1.2): the browser redirect URL, the code exchange and the refresh. They
+  # live here, next to Kit::Client, because only app/lib/kit/ may name Kit's hosts (I-09). Every call goes to
+  # POST /v4/oauth/token with a JSON body and no Bearer header. The client id, the client secret and the redirect URI
+  # are read from the environment at call time, and never logged or put in an error message.
+  class OAuth
+    include ErrorMapping
+
+    BASE_URL = "https://api.kit.com".freeze
+    TOKEN_PATH = "/v4/oauth/token".freeze
+    AUTHORIZE_URL = "https://app.kit.com/oauth/authorize".freeze # a browser redirect, never a request we send
+    OPEN_TIMEOUT = Client::OPEN_TIMEOUT
+    READ_TIMEOUT = Client::READ_TIMEOUT
+```
+
+`include ErrorMapping` shares the status rules with `Client`. `BASE_URL` and `TOKEN_PATH` are where requests go. `AUTHORIZE_URL` on `app.kit.com` is never requested by us: it is only the address the owner's browser is sent to. The two timeouts are the same as `Client`'s. `Kit::OAuth` needs an inflection in `config/initializers/inflections.rb` because Zeitwerk would otherwise expect `Kit::Oauth`.
+
+```ruby
+    attr_reader :connection
+```
+
+The Faraday connection, readable so a spec can look at its middleware.
+
+```ruby
+    # True when the two settings the authorize redirect needs are present.
+    def self.configured?
+      ENV["KIT_CLIENT_ID"].to_s.strip.present? && ENV["KIT_REDIRECT_URI"].to_s.strip.present?
+    end
+```
+
+True when the client id and the redirect URI are both set and not blank. `/auth/kit` checks it before redirecting.
+
+```ruby
+    # The URL the owner is sent to for Kit's consent screen. Pure: it sends nothing. The host is a constant, and
+    # nothing from a request can change the query except the state we made.
+    def self.authorize_url(state:)
+      query = { client_id: ENV.fetch("KIT_CLIENT_ID"), response_type: "code", redirect_uri: ENV.fetch("KIT_REDIRECT_URI"), state: state }
+      "#{AUTHORIZE_URL}?#{URI.encode_www_form(query)}"
+    end
+```
+
+Builds the consent URL: client id, `response_type=code`, redirect URI and the state, URL-encoded. It sends nothing.
+
+```ruby
+    def initialize(logger: Rails.logger)
+      @connection = Faraday.new(
+        url: BASE_URL,
+        headers: { "Accept" => "application/json" },
+        request: { open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT }
+      ) do |f|
+        f.use Kit::RateCounter
+        f.use Kit::Timing, logger: logger
+        f.request :json
+        f.adapter Faraday.default_adapter
+      end
+    end
+```
+
+Builds the Faraday connection: the rate counter and timing middleware, a JSON request body, the default adapter, and the two timeouts. There is no Authorization header, because the token URL takes the client secret in the body.
+
+```ruby
+    # grant_type authorization_code: swap the one-time code from the callback for a token pair (kit.oauth.token).
+    def exchange_code(code:)
+      post({ grant_type: "authorization_code", code: code, redirect_uri: setting("KIT_REDIRECT_URI") }, ResponseShapes::OAUTH_TOKEN)
+    end
+```
+
+`grant_type authorization_code`: swaps the one-time code for a token pair. The answer is checked against `OAUTH_TOKEN`.
+
+```ruby
+    # grant_type refresh_token: swap the refresh token for a new pair (kit.oauth.refresh).
+    def refresh(refresh_token:)
+      post({ grant_type: "refresh_token", refresh_token: refresh_token }, ResponseShapes::OAUTH_REFRESH)
+    end
+```
+
+`grant_type refresh_token`: swaps the refresh token for a new pair. Kit rotates the refresh token, so the old one is spent when this returns.
+
+```ruby
+    # The reuse probe (CON-001 section 1.2): the same request as refresh, sent a second time with the token that was
+    # just spent. Its 200 is checked against OAUTH_TOKEN (endpoint id kit.oauth.refresh_reuse).
+    def refresh_again(refresh_token:)
+      post({ grant_type: "refresh_token", refresh_token: refresh_token }, ResponseShapes::OAUTH_TOKEN)
+    end
+```
+
+The reuse probe: the same request, sent a second time with the token that was just spent, to learn whether Kit still accepts it (DIS-001). A 200 here is checked against `OAUTH_TOKEN`.
+
+```ruby
+    private
+```
+
+Private helpers.
+
+```ruby
+    def token_endpoint? = true
+```
+
+Tells `ErrorMapping` this is the token URL, so a 400 can mean `invalid_grant` and no body is echoed.
+
+```ruby
+    def post(fields, shape)
+      body = { client_id: setting("KIT_CLIENT_ID"), client_secret: setting("KIT_CLIENT_SECRET") }.merge(fields)
+      call(shape) { connection.post(TOKEN_PATH, body) }
+    end
+```
+
+Adds the client id and secret to the fields, posts them as JSON and runs the answer through `call` with the schema for this call.
+
+```ruby
+    # A missing setting names the variable, never a value.
+    def setting(name)
+      ENV[name].to_s.strip.presence || raise(Error, "#{name} is not set")
+    end
+  end
+end
+```
+
+Reads one environment variable, or raises `Kit::Error` naming the variable (never its value).
 

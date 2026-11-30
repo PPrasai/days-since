@@ -340,3 +340,67 @@ end
 
 The `end`s close the method and the class.
 
+### src/db/kit_migrate/20261201090000_create_kit_connections.rb
+<!-- sha: 5647db8b16f9 -->
+
+The migration that makes the `kit_connections` table in the kit database. It lives in `db/kit_migrate/` (the `migrations_paths` of the `kit` entry in `database.yml`), so `db:migrate` runs it against the kit file only.
+
+```ruby
+# The one stored Kit connection (AS section 4, CON-days-since-003 section 2.4). The two token columns hold
+# Active Record encrypted payloads, which is why they are text and not limited in length.
+class CreateKitConnections < ActiveRecord::Migration[8.1]
+  def change
+    create_table :kit_connections do |t|
+      t.bigint :kit_account_id, null: false
+      t.text :access_token, null: false
+      t.text :refresh_token, null: false
+      t.datetime :expires_at, null: false
+      t.string :status, null: false, default: "active"
+      t.boolean :refresh_reuse_accepted
+      t.integer :baseline_total, null: false
+
+      t.timestamps
+    end
+    add_index :kit_connections, :kit_account_id, unique: true
+  end
+end
+```
+
+`create_table` builds the table: the Kit account id (a big integer with a unique index), the two token columns as `text` (an encrypted value is longer than the token), the expiry, the status (default `active`), the reuse flag (`null` means not tested yet), the baseline total and the two timestamps.
+
+### src/db/kit_schema.rb
+<!-- sha: e133d8aa303a -->
+
+The table layout of the kit database, written by `db:migrate`. It is generated: never edit it by hand. `db:prepare` and the test setup load it when the kit file is new.
+
+```ruby
+# This file is auto-generated from the current state of the database. Instead
+# of editing this file, please use the migrations feature of Active Record to
+# incrementally modify your database, and then regenerate this schema definition.
+#
+# This file is the source Rails uses to define your schema when running `bin/rails
+# db:schema:load`. When creating a new database, `bin/rails db:schema:load` tends to
+# be faster and is potentially less error prone than running all of your
+# migrations from scratch. Old migrations may fail to apply correctly if those
+# migrations use external dependencies or application code.
+#
+# It's strongly recommended that you check this file into your version control system.
+
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_090000) do
+  create_table "kit_connections", force: :cascade do |t|
+    t.bigint "kit_account_id", null: false
+    t.text "access_token", null: false
+    t.text "refresh_token", null: false
+    t.datetime "expires_at", null: false
+    t.string "status", default: "active", null: false
+    t.boolean "refresh_reuse_accepted"
+    t.integer "baseline_total", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["kit_account_id"], name: "index_kit_connections_on_kit_account_id", unique: true
+  end
+end
+```
+
+The schema dump: one `create_table` for `kit_connections` with the same columns as the migration, and the version number of the last migration applied.
+

@@ -27,9 +27,17 @@ module Kit
     end
   end
 
-  # No Kit connection exists yet, so there is no token to call Kit with. Part A of Slice 4 raises it from
-  # Canary::KitAccess.client; Slice 2 stops raising it once a connection is stored.
+  # No Kit connection exists yet, so there is no token to call Kit with. Kit::TokenManager raises it until the owner
+  # has connected through /auth/kit.
   class NotConnected < Error; end
+
+  # The stored connection is marked lost (Kit refused the refresh token with invalid_grant). Nothing is sent to Kit
+  # until the owner connects again through /auth/kit (CON-001 I-07).
+  class ConnectionLost < Error; end
+
+  # 400 with error "invalid_grant" on the token URL: the code or the refresh token is no longer valid. The message
+  # is Kit's own error_description and nothing else.
+  class InvalidGrant < Error; end
 
   # 5xx, timeouts, connection failures: Kit (or the network) is not answering properly. kind says which, when no
   # HTTP status came back: :timeout (a connect or read timeout) or :no_answer (refused, reset, unknown host). It is
