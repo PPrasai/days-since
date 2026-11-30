@@ -13,7 +13,7 @@ A walking skeleton is the thinnest path through every layer, run the way product
 - the production image, the deploy files and the CI workflows;
 - the test and check scripts the later slices will use.
 
-It has no webhooks, no OAuth, no database tables of our own and no board yet. Those are Slices 1 to 5.
+It has no webhooks, no OAuth, no database tables of our own and no board yet. Those are Slices 1 to 5. Slice 1 (below) adds the webhook endpoint and the first table, `webhook_events`.
 
 ## The layers
 
@@ -42,6 +42,81 @@ bin/rails kit:ping
 ```
 
 The token never appears in the output, in a log line or in an error message. Specs check all three.
+
+## The flow of a Kit webhook (Slice 1)
+
+```
+Kit --POST /webhooks/kit--> Puma -> Rack middleware -> WebhooksController#create
+                                                         |
+  1 size       Content-Length header over 1 MiB?  -----> 413 too_large (body not read)
+               then raw body read once; bytesize over 1 MiB? (chunked, no length) -> 413
+  2 signature  Webhooks::Signature.verify (t window, then HMAC over raw bytes)
+                 bad header or HMAC -------------------> 401 bad_signature
+                 |t - now| over 300 s ------------------> 401 stale
+  3 parse      JSON.parse + Webhooks::Shapes::DELIVERY
+                 not JSON or wrong shape --------------> 400 malformed (log: delivery id only)
+  4 insert     Webhooks::Ingest: insert_all, skip ids we already have   (4 and 5 share one
+  5 enqueue    ProcessDeliveryJob.perform_later(new ids, plus seen ids   transaction: a failed
+               still unprocessed after 5 minutes)                       enqueue rolls back, 500)
+  6 answer     200 {"received": n_new, "duplicates": n_seen}
+
+later, in Solid Queue:  ProcessDeliveryJob
+  subscriber.created -> Milestones::Detector.call(row), then Canary::RoundTrip.observe(row)
+  subscriber.tag_added, anything else -> recorded, no handler (an unknown type is logged once per run)
+  after an event's handlers return -> processed_at is set
+```
+
+The request never calls Kit and never sends email. The only table is `webhook_events`: Kit's event id (unique), the delivery number, the type, Kit's timestamp, the subscriber id and `processed_at`. It holds no email address, name or payload, and `spec/architecture/privacy_spec.rb` checks that for every table. The two handlers are stubs that do nothing. Slice 3 (milestones) and the canary slices fill them in.
+
+The steps run in this fixed order on purpose. The size check comes first so a huge body is never read. The signature comes before parsing so that nobody who cannot sign can make us parse, store or log their data. `WebhooksController` is the one controller that does not inherit from `ApplicationController` (that one refuses old browsers with an HTML page, and this endpoint may only ever answer in JSON from the list above).
+
+p95 latency in the container: 100-event deliveries were answered in about 50 ms at p95 on the build machine [E1 `spec/performance/webhook_latency_spec.rb`; this is the container, not the VPS]. The limit is 1 second.
+
+## The canary: checks, results and incidents (Slice 4, part A)
+
+The point of the app is to watch for Kit changing under us. Six checks are named in one file, `config/app_manifest.yml`. `Canary::Manifest` reads it when the app starts and refuses to start if it is wrong, naming the check or endpoint to fix. Part A builds four of the six checks: `contract_drift`, `webhook_round_trip`, `signature_replay` and `rate_budget`. `token_health` and `milestone_correctness` are Part B. They exist as placeholders that record an `error`.
+
+How a run goes:
+
+1. Solid Queue (production) or `bin/rails canary:run[id]` starts `RunCheckJob` with a check id.
+2. The job builds the check from the manifest and runs it. A check answers `pass`, `fail` (it found a problem) or `error` (it could not judge). There are no retries inside a run. The next scheduled run is the retry.
+3. The job saves a `CheckRun` with the status and the evidence: ids, statuses and paths, never an email, a token or a body. `Evidence.mask` cleans everything before it is saved.
+4. `Canary::IncidentRecorder` applies one rule table. A failure with nothing open opens an incident. A failure with one open keeps it. A pass closes it, and an empty cause becomes `pending`. A closed incident is never reopened. The database allows one open incident per check, and the recorder survives losing a race for it.
+5. The owner opens `/admin`, sees the incidents, and sets a cause (`kit`, `ours` or `infra`) and the human minutes.
+
+Where the Kit connection will come from: `Canary::KitAccess` is the one place checks get a client. Until Slice 2 stores a connection it raises `Kit::NotConnected`, and the check records an error saying so.
+
+To try it in development: `bash rd bin/rails canary:run_all` prints one line per check. Without `CANARY_EMAIL_TEMPLATE` the round trip says `not configured here` and creates nothing in Kit. `signature_replay` posts to `PUBLIC_BASE_URL`. From a one-off container, `http://localhost:3000` is not the dev server, so use `PUBLIC_BASE_URL=http://host.docker.internal:3000` or accept an `error` for that check. Calls are counted in `Rails.cache`, so the dev run sees only its own process.
+
+## The public board (Slice 5)
+
+`/` shows who last surprised whom, and `/incidents.json` carries the same facts for machines. Both come from one object, `Board::Summary`, so they cannot disagree.
+
+```
+browser or script --GET--> BoardController --> Board::Summary.build
+                                                 |-- Incident rows (newest first)
+                                                 |-- latest CheckRun per manifest check
+                                                 |-- Kit connection state (status only)
+              HTML page (board/show)  <---------+--------->  JSON (to_h)
+```
+
+The two signs follow the counter table of CON-003 section 2.3:
+
+| Rule | What it says |
+|---|---|
+| C-1 | No classified incident: count from the launch date at 00:00 UTC. |
+| C-2 | Otherwise count from the latest `closed_at` of a closed incident of that sign. Kit sign: cause `kit`. Ours sign: `ours` and `infra`. |
+| C-3 | An open incident with no cause makes both signs "investigating". |
+| C-4 | An open incident with a cause makes only its own sign "investigating". |
+| C-5 | A closed `pending` incident changes nothing. |
+
+The four QA-08 cases: no incident (both signs from launch), one open unclassified (both investigating), one closed Kit (Kit sign resets), one closed pending (no reset, listed as "cause pending"). Days are whole UTC days, never below zero, so the time zone of the server or reader does not matter. "This month" is the UTC month of `opened_at`; its median time to fix is the mean of the two middle values, rounded down, over closed incidents.
+
+The page has no JavaScript, no inline style and no cookie, so its Content Security Policy is strict and set in `BoardController` only. It inherits `ActionController::Base` so old browsers are not turned away. Text from incidents is always escaped, and a GitHub link is printed only when the address starts with `https://github.com/`.
+
+The page and the JSON show only the status of the Kit connection (not connected, lost or connected). The expiry, the baseline and the rest are never kept (privacy review R10).
+
+`script/live_checks.sh freshness` reads `/incidents.json` and fails when a must-check never ran or is older than 26 hours. `round_trip` fails unless `webhook_round_trip` passed in the last 26 hours. `refresh` and `milestone` stay "not built yet" until Part B.
 
 ## The contracts and their schemas
 

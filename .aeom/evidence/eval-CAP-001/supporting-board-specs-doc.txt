@@ -1,0 +1,70 @@
+Mon Nov 30 12:49:20 UTC 2026
+Run options: exclude {live: true}
+
+GET /incidents.json
+  with no incidents: 200, passes BOARD_JSON, an empty incidents list and six checks that never ran
+  with one open unclassified incident: both signs investigating, neither reset
+  with one closed Kit incident: the Kit sign resets to its closed_at
+  with one closed pending incident: it is listed as pending and neither sign resets
+  with all three together (open, closed Kit, closed pending): valid, newest first, signs as the table says
+  gives each item exactly the INCIDENT keys: no evidence, last_failed_at, classified_at or email
+  sends Cache-Control max-age=0, public, must-revalidate and no cookie
+  agrees with the page at one frozen time: signs, states, statuses, month and titles in order
+  when the manifest lists five checks (AC-040, the removal clause at the board)
+    shows five rows on the page and five checks in the JSON, whatever CheckRun rows exist
+  scale
+    makes a handful of queries however many incidents and runs there are (500 incidents, 100 runs per check)
+
+The public board
+  answers GET /up with 200
+  the owner classifies a pending incident (AC-051, C-5)
+    moves the ours sign from the launch date to the incident close time, and the page and the JSON agree
+  with the seeds and one run of each check (I-08)
+    answers 200 with a title, both sign titles and a whole number on each
+    lists six check rows in manifest order with the status word, a time and a duration
+    shows the seed entry with Kit and found while building, and the month block
+    explains how it works: the counter rules, the burst sentence and where the JSON is
+    puts the header and the footer outside main, so they are the banner and contentinfo landmarks, with one h1
+    shows no duration for a run that has none, and does not invent 0 ms
+    ends with the footer: independent, not made by Kit
+  a fresh install: the seeds and no check run (AC-002)
+    says not run yet on every row, shows no time and no pass, and still shows the signs and the seed entry
+  no incident at all (the empty state)
+    says No incidents yet., shows an empty month and counts both signs from the launch date
+  rendered states (QA-08 b to d)
+    puts investigating on both signs, with their numbers, for an open incident with no cause
+    puts investigating on the Kit sign only for an open Kit incident
+    labels a closed pending incident cause pending, and a closed Kit one Kit with its time to fix
+  the Kit connection (AC-010, AC-012 board phrases; the connection lost example name feeds AC-012's -e)
+    shows Kit not connected, and one plain sentence about the checks, when there is no connection
+    shows Kit connection lost in the token_health row instead of its status when the connection is lost
+    shows neither phrase when the connection is active
+  accessibility structure (AC-007)
+    has lang en, one h1, a name on each sign with title, number and state, and a datetime on every time tag
+  no inline code, and the policy header
+    sends a Content-Security-Policy with default-src none and no unsafe-inline or unsafe-eval
+    has no script, style element, style attribute or on-event attribute, and no long dash
+  caching (Scope 2, review R8)
+    sends max-age=0, public, must-revalidate, an ETag and no cookie
+    answers 304 to a repeat request with If-None-Match, and 200 once a visible CheckRun lands
+    answers 200 on the next UTC day, because the days change
+  routes (review item 40)
+    answers HEAD / and HEAD /incidents.json with 200, no body and the same Cache-Control
+    answers 404 to /nope and /incidents
+    answers GET / with Accept: application/json as 200 text/html
+    keeps /up at 200
+  text from incidents is escaped (review item 39)
+    shows the markup as text in the title, the note and the evidence, and creates no element from it
+    links github_issue_url only when it starts with https://github.com/, and shows anything else as text
+  the board is open to every browser (review R14)
+    answers 200 to an old Safari, while /admin keeps its modern-browser gate
+  the policy stays on the board (review R7)
+    sends no Content-Security-Policy on /up or on /admin
+  the Kit connection keeps its details off the page
+    shows nothing of expires_at, baseline_total or refresh_reuse_accepted
+
+Finished in 6 seconds (files took 31.02 seconds to load)
+42 examples, 0 failures
+
+EXIT=0
+Mon Nov 30 12:50:00 UTC 2026

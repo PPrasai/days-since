@@ -3,7 +3,7 @@
 The RSpec tests. See the [Rails chapter](../02-rails.md) for how RSpec works.
 
 ### src/spec/architecture/boundaries_spec.rb
-<!-- sha: 89a680237d4d -->
+<!-- sha: 5174b73f48fd -->
 
 The layering rules from AS section 3 and the "must not" list in SPEC section 6, as a test. It reads files as plain text on purpose, so the check does not depend on the code it guards. This covers invariant I-09.
 
@@ -102,6 +102,128 @@ end
 ```
 
 The rule that no LLM provider or key appears anywhere under `src/` (the owner decided the app has no LLM key). It scans every file except logs, temp files, storage, vendored code and this spec itself (which has to contain the words) for `anthropic`, `openai` or `ANTHROPIC_API_KEY`.
+
+Slice 1 added more rules to this file.
+
+- **A seeded `Webhooks::` violation.** A temporary folder gets a `services/webhooks/ingest.rb` that names `Faraday`, `api.kit.com` and `X-Kit-Api-Key`, and the scan must report all three. This proves the existing whole-`app/` scan covers the new folder.
+- **Layering.** `layering_violations_under` reports a `Webhooks::` service or `WebhooksController` that names `Kit::Client` (no Kit call in the request path), and any model that names `Webhooks::`, `Milestones::` or `Canary::` (models never call services). The real `app/` must have none, and a seeded folder proves each rule can fire. (It also caught a comment in `WebhookEvent` that named a service, which we reworded.) A `Milestones::` file may call Kit, so the seeded example includes one that must not be reported.
+- **Body access.** `body_access_violations` reads the controller as text, ignores comment lines, and reports `params`, `request.body`, `request.POST`, any read of `request_parameters`, or `request.raw_post` not appearing exactly once. The only allowed mention of `request_parameters` is the line `request.request_parameters = {}`. This backs the rule "the body is verified before it is parsed". Self-tests feed it small bad snippets.
+
+Slice 4 change: Slice 4 adds `Board::` to the models rule, and rules for `Net::HTTP` (one file), writers of `Incident` and `CheckRun`, `Kit::Client.new` in checks and `Kit::` in the admin controller, each with a seeded violation that proves the rule can fail.
+
+Review fix 12 change: the Slice 4 rule now also catches writes on an instance (`incident.update!`, `check_run.save`, `destroy` and the like) outside the recorder, the job and the admin controller. It uses the pattern `(?![[:alnum:]_])` so a longer name is not matched. The seeded-violation example proves it: it writes files with instance writes and a chained call, and expects the rule to flag them but to allow the recorder and the job.
+
+**Slice 5 additions.** Three pieces were added. The first two are small: the model-layering rule now also names `Board`, and a new example proves that rule catches it. The third is the new rule that the public board only reads. See [the board](../04-our-app.md#the-public-board-slice-5).
+
+```ruby
+      if relative.start_with?("models/") && text.match?(/\b(Webhooks|Milestones|Canary|Board)::/)
+        found << "app/#{relative}: a model names a service"
+      end
+```
+
+In the existing layering scanner, one word was added to the regular expression: `Board`. `\b(Webhooks|Milestones|Canary|Board)::` matches one of those names followed by `::` at a word boundary. A model file that names a service by that pattern adds the finding "a model names a service". So a model can not reach into `Board::Summary`. The `if ... end` is the guard and `found <<` pushes a string onto the result array.
+
+```ruby
+  it "notices a model that names Board:: (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "models"))
+      File.write(File.join(dir, "models/board_peeker.rb"), "Board::Summary.new
+")
+
+      expect(layering_violations_under(dir)).to eq([ "app/models/board_peeker.rb: a model names a service" ])
+    end
+  end
+```
+
+The example that proves the new word works. `Dir.mktmpdir do |dir|` makes a temporary folder and deletes it after the block. `FileUtils.mkdir_p` makes a `models` folder inside it, and `File.write` puts a model file there that names `Board::Summary`. `layering_violations_under(dir)` is the scanner, run on that folder and not on the real app. `expect(...).to eq([ "app/models/board_peeker.rb: a model names a service" ])` demands exactly that one finding. If the scanner stopped looking for `Board`, this would fail. A check that can not fail proves nothing, so each rule gets one of these.
+
+```ruby
+  # Slice 5: the public board only reads (AS section 3, CAP-001 sprint test 38). The files that make the board never
+  # build a Kit client, never call out over HTTP and never write. The write rule matches calls (".update!", ".save"),
+  # not words, so a column like updated_at or a word like "order" does not trip it.
+  def board_files = %r{\A(services/board/.+|controllers/board_controller\.rb|helpers/board_helper\.rb|views/board/.+|views/layouts/board\.html\.erb)\z}
+```
+
+Three comment lines say what the rule is: the files that make the board never build a Kit client, never call out over HTTP and never write. The write rule matches calls such as `.update!` or `.save`, and not words, so a column named `updated_at` or the word `order` does not trip it. `def board_files = %r{...}` is a one-line method (the `=` form) that returns a regular expression. `%r{ }` is Ruby's regex literal with braces, which saves escaping slashes. `\A` and `\z` anchor the start and end of the text. The pieces between `|` list the board's files: everything under `services/board/`, the controller, the helper, everything under `views/board/` and the board layout.
+
+```ruby
+  def board_names = { "Kit::Client" => /Kit::Client/, "KitAccess.client" => /KitAccess\.client\b/, "Net::HTTP" => /Net::HTTP/, "Faraday" => /Faraday/ }
+```
+
+`board_names` is a hash from a readable label to the pattern that finds it. `"Kit::Client" => /Kit::Client/` means: if the text matches, report the label. `\b` after `KitAccess\.client` stops it from also matching a longer name. The four names are the ways a file could reach Kit or the network.
+
+```ruby
+  def board_write = /\.(create|update|save|destroy|delete|insert|upsert|touch|increment|decrement)(_all|!)?\b|Rails\.cache\.write/
+```
+
+`board_write` is the write rule: a dot, then one of the write method names, then an optional `_all` or `!`, then a word boundary. So `.create`, `.update!`, `.destroy_all` and `.save` match, and `updated_at` does not, because there is no dot before `update` and the word continues. `Rails\.cache\.write` is the other thing the board may not do.
+
+```ruby
+  def board_violations_under(app_dir)
+    found = []
+    Dir.glob(File.join(app_dir, "**", "*")).select { |path| File.file?(path) }.each do |path|
+      relative = path.delete_prefix("#{app_dir}/")
+      next unless relative.match?(board_files)
+
+      text = File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)
+      board_names.each { |label, pattern| found << "app/#{relative}: names #{label}" if text.match?(pattern) }
+      found << "app/#{relative}: writes" if text.match?(board_write)
+    end
+    found
+  end
+```
+
+`board_violations_under(app_dir)` returns a list of findings. `found = []` starts the list. `Dir.glob(File.join(app_dir, "**", "*"))` lists every path under the folder, and `select { File.file? }` keeps files. In the loop, `relative` is the path without the folder name. `next unless relative.match?(board_files)` skips any file that is not a board file, like `continue` in other languages. `File.read(path, encoding: "UTF-8", invalid: :replace, undef: :replace)` reads text and swaps bad bytes, so a stray byte does not crash the scan. `board_names.each { |label, pattern| ... }` walks the hash and pushes `"app/<file>: names <label>"` for each name found, and the next line pushes `"...: writes"` if the write rule matches. The last `found` returns the list.
+
+```ruby
+  it "keeps the board files free of Kit::Client, KitAccess.client, Net::HTTP, Faraday and writes (Slice 5)" do
+    scanned = Dir.glob(Rails.root.join("app/**/*").to_s).select { |path| File.file?(path) && path.delete_prefix("#{Rails.root.join('app')}/").match?(board_files) }
+
+    expect(scanned).not_to be_empty
+    expect(board_violations_under(Rails.root.join("app").to_s)).to eq([])
+  end
+```
+
+The real check. It first collects the board files that exist and requires that the list is not empty (`not_to be_empty`), so a wrong path pattern can not make the rule pass by looking at nothing. Then `board_violations_under` on the real `app` folder must equal the empty list.
+
+```ruby
+  it "notices each board violation, and leaves updated_at, order and other files alone (the check itself works)" do
+    Dir.mktmpdir do |dir|
+      %w[services/board controllers helpers views/board views/layouts services/canary].each { |sub| FileUtils.mkdir_p(File.join(dir, sub)) }
+      File.write(File.join(dir, "services/board/summary.rb"), "Kit::Client.new
+Canary::KitAccess.client
+")
+      File.write(File.join(dir, "controllers/board_controller.rb"), "Net::HTTP.get(u)
+Faraday.get(u)
+")
+      File.write(File.join(dir, "helpers/board_helper.rb"), "incident.update!(cause: 'kit')
+")
+      File.write(File.join(dir, "views/board/show.html.erb"), "<% Incident.create(x: 1) %>
+")
+      File.write(File.join(dir, "views/layouts/board.html.erb"), "<% Rails.cache.write('k', 1) %>
+")
+      File.write(File.join(dir, "services/board/fine.rb"), "rows.order(updated_at: :desc)
+Canary::KitAccess.connection_state
+row.updated_at
+")
+      File.write(File.join(dir, "services/canary/other.rb"), "Kit::Client.new
+incident.save
+") # not a board file
+
+      expect(board_violations_under(dir)).to contain_exactly(
+        "app/services/board/summary.rb: names Kit::Client",
+        "app/services/board/summary.rb: names KitAccess.client",
+        "app/controllers/board_controller.rb: names Net::HTTP",
+        "app/controllers/board_controller.rb: names Faraday",
+        "app/helpers/board_helper.rb: writes",
+        "app/views/board/show.html.erb: writes",
+        "app/views/layouts/board.html.erb: writes"
+      )
+    end
+  end
+```
+
+The proof that the rule can fail. In a temporary folder it builds the same directory shape as the app, with one bad file per board path: the service file names `Kit::Client` and `KitAccess.client`, the controller names `Net::HTTP` and `Faraday`, the helper calls `update!`, the view calls `Incident.create`, and the layout calls `Rails.cache.write`. It also writes two files that must be left alone: `fine.rb` inside the board folder, which uses `order(updated_at: :desc)` and `KitAccess.connection_state` (reading the connection state is allowed), and a file under `services/canary` that breaks the rule but is not a board file. `contain_exactly` demands exactly the seven findings, in any order. Because the allowed lines and the other file produce nothing, the same example also shows the rule does not trip on innocent code.
 
 ### src/spec/config/queue_spec.rb
 <!-- sha: c6819f751d1c -->
@@ -206,7 +328,7 @@ end
 Five examples cover the condition: development without the flag loads the plugin; no `RAILS_ENV` at all (the Rails default) loads it; production with the flag set to `1` loads it; production with the flag set to `0` or to an empty string does not; production without the flag does not.
 
 ### src/spec/lib/kit/client_spec.rb
-<!-- sha: bc77707d56fa -->
+<!-- sha: 4933403c1d04 -->
 
 The spec for `Kit::Client#account`. It covers every row of the CON-001 section 2.1 error table that the account call can meet (invariants I-03 and I-04). It uses WebMock to stub the network, with response bodies taken from the real captures. See [WebMock](../02-rails.md#rspec).
 
@@ -419,6 +541,10 @@ end
 
 Adds a field Kit never sent. This must not raise: schemas are lower bounds, so only a missing or retyped field is drift.
 
+Slice 4 change: Slice 4 adds the five new client methods: the method, path and query each sends, parsing with its schema and the error classes.
+
+Review fix 11 change: the timeout examples also assert `kind`: `:timeout` for an open or read timeout and `:no_answer` for a refused connection.
+
 ### src/spec/lib/kit/timing_spec.rb
 <!-- sha: 608840429b3a -->
 
@@ -493,7 +619,7 @@ end
 A 401 is logged like any other response, with `status=401`.
 
 ### src/spec/rails_helper.rb
-<!-- sha: 54df201365d9 -->
+<!-- sha: 018296d43d8f -->
 
 The setup file every Rails spec loads. The RSpec generator made it, and we changed two lines. See [RSpec](../02-rails.md#rspec).
 
@@ -598,40 +724,540 @@ end
 
 RSpec settings: where fixtures live, whether each example runs inside a database transaction that is rolled back, and a cleaner backtrace. The remaining lines are comments.
 
-### src/spec/requests/board_spec.rb
-<!-- sha: ca9fc419f4dc -->
+Review fix 6 change: a `config.before` hook runs `ActionController::Base.cache_store.clear` before every example, so the admin rate limit counts never leak from one example to the next.
 
-A *request spec*: it sends a real request through the whole Rails stack, as a browser would, and checks the answer. It covers the coming-soon page and the health check.
+### src/spec/requests/board_spec.rb
+<!-- sha: e138bec247e6 -->
+
+The specs for the public page: invariant I-08 and the HTML halves of AC-001, 002, 004, 007 and 040. They parse the page with Nokogiri and read it by class name, which the view sets for that purpose.
 
 ```ruby
 require "rails_helper"
+
+# CON-days-since-003 I-08, AS QA-08 and the HTML halves of AC-001, AC-002, AC-004, AC-007, AC-040: the public board
+# shows both signs, every check row, the timeline, the month block, "how this works" and the footer.
+RSpec.describe "The public board", type: :request do
+  before { travel_to(BoardRequests::NOW) }
+
+  def sign(page, name) = page.at_css(%(section.sign[data-sign="#{name}"]))
+  def check_row(page, id) = page.at_css(%(li.check[data-check-id="#{id}"]))
+  def text_of(node) = node.text.squish
+
+  # AC-051: the owner classifies a closed pending incident through the real admin route (basic auth and the CSRF
+  # token the admin page gives), and the board moves the sign, in the page and in the JSON, to the same value.
 ```
 
-Loads the Rails test setup.
+`travel_to` freezes the clock for every example. Three small helpers find a sign, a check row and the squished text of a node. `/up` still answers 200.
 
 ```ruby
-RSpec.describe "Coming-soon page", type: :request do
-  it "answers GET / with 200, the title and the footer" do
-    get "/"
-    expect(response).to have_http_status(:ok)
-    expect(response.body).to include('<html lang="en"')
-    expect(response.body).to include("<title>Days Since</title>")
-    expect(response.body).to include("Days since Kit surprised us")
-    expect(response.body).to include("independent, not made by Kit")
+  describe "the owner classifies a pending incident (AC-051, C-5)" do
+    around do |example|
+      saved = ActionController::Base.allow_forgery_protection
+      ActionController::Base.allow_forgery_protection = true
+      begin
+        with_env("ADMIN_PASSWORD" => "spec-board-pw") { example.run }
+      ensure
+        ActionController::Base.allow_forgery_protection = saved
+      end
+    end
+
+    it "moves the ours sign from the launch date to the incident close time, and the page and the JSON agree" do
+      auth = { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "spec-board-pw") }
+      closed = Time.utc(2026, 12, 3, 8, 0, 0)
+      incident = make_closed_incident(check_id: "contract_drift", cause: "pending", opened_at: closed - 12.minutes, closed_at: closed)
+
+      get "/incidents.json"
+      before = board_json
+      expect(before.dig("signs", "ours", "reset_at")).to eq(Time.utc(2026, 11, 30).iso8601)
+      expect(before.dig("signs", "ours", "days")).to eq(3)
+
+      get "/admin", headers: auth
+      token = response.body[/name="authenticity_token" value="([^"]+)"/, 1]
+      expect(token).to be_present
+      patch "/admin/incidents/#{incident.id}", params: { cause: "ours", human_minutes: 12 }.to_json,
+                                                headers: auth.merge("Content-Type" => "application/json", "X-CSRF-Token" => token)
+      expect(response).to have_http_status(:ok)
+
+      get "/incidents.json"
+      after = board_json
+      get "/"
+      node = board_page.at_css(%(section.sign[data-sign="ours"]))
+
+      expect(after.dig("signs", "ours", "reset_at")).to eq(closed.iso8601)
+      expect(after.dig("signs", "ours", "days")).to eq(0)
+      expect(after.dig("signs", "kit", "reset_at")).to eq(before.dig("signs", "kit", "reset_at"))
+      expect(node.at_css(".sign-days").text.to_i).to eq(after.dig("signs", "ours", "days"))
+      expect(node.at_css("time")["datetime"]).to eq(closed.iso8601)
+      expect(after["incidents"].first).to include("cause" => "ours", "human_minutes" => 12)
+      expect(board_page.at_css(".incident-cause").text.strip).to eq("us")
+      expect(board_page.at_css(".incident-human").text.strip).to eq("12 min")
+    end
   end
 ```
 
-`describe` names the group; `type: :request` tells rspec-rails to give us `get` and `response`. `it` is one example. The first checks `GET /` returns 200 and the page has `<html lang="en">`, the title, the sign wording and the footer text that the contract demands.
+AC-051 as one chain through the real routes. The `around` hook turns CSRF protection on, because the test environment has it off, and sets a throwaway admin password with `with_env`, then puts both back. The example saves a closed `pending` incident, reads `/incidents.json` (the ours sign still counts from the launch date, 3 days), gets `/admin` with basic auth to read the CSRF token out of the form, and sends `PATCH /admin/incidents/:id` with cause `ours`, 12 human minutes, the auth header and the token in `X-CSRF-Token`. It then reads the JSON and the page again. The ours sign must now reset at the incident's `closed_at` with 0 days, the Kit sign must not move, the page sign and the JSON must agree, the first incident must show cause `ours` and 12 minutes in both, and the page must say "us" and "12 min".
 
 ```ruby
   it "answers GET /up with 200" do
     get "/up"
     expect(response).to have_http_status(:ok)
   end
+```
+
+`/up` still answers 200.
+
+```ruby
+  describe "with the seeds and one run of each check (I-08)" do
+    before do
+      load_seeds
+      Canary::Manifest.checks.each_with_index do |check, index|
+        make_run(check.id, status: %w[pass fail error pass pass pass].fetch(index), ran_at: Time.utc(2026, 12, 3, 3, index, 0), duration_ms: [ 45, 1200, 3, 80, 7, 15 ].fetch(index))
+      end
+      get "/"
+    end
+```
+
+Setup for the main group: load the seeds, give each of the six checks a different run (pass, fail, error and three passes, with different durations), then GET `/`.
+
+```ruby
+    it "answers 200 with a title, both sign titles and a whole number on each" do
+      page = board_page
+
+      expect(response).to have_http_status(:ok)
+      expect(page.at_css("title").text).to eq("Days Since")
+      expect(text_of(sign(page, "kit").at_css("h2"))).to eq("Days since Kit surprised us")
+      expect(text_of(sign(page, "ours").at_css("h2"))).to eq("Days since we surprised ourselves")
+      %w[kit ours].each { |name| expect(sign(page, name).at_css(".sign-days").text).to match(/\A\d+\z/) }
+      expect(text_of(sign(page, "kit").at_css(".sign-since"))).to eq("since 29 Nov 2026")
+      expect(text_of(sign(page, "ours").at_css(".sign-since"))).to eq("since 30 Nov 2026")
+    end
+```
+
+Both sign titles are exact, each shows a whole number, and the "since" dates are 29 Nov (the seed's close) and 30 Nov (the launch date).
+
+```ruby
+    it "lists six check rows in manifest order with the status word, a time and a duration" do
+      page = board_page
+      rows = page.css("li.check")
+
+      expect(rows.map { |row| row["data-check-id"] }).to eq(Canary::Manifest.checks.map(&:id))
+      expect(rows.map { |row| row.at_css(".check-status").text.strip }).to eq(%w[pass fail error pass pass pass])
+      expect(text_of(check_row(page, "contract_drift").at_css("time"))).to eq("3 Dec 2026, 03:00 UTC")
+      expect(check_row(page, "contract_drift").at_css("time")["datetime"]).to eq("2026-12-03T03:00:00Z")
+      expect(rows.map { |row| row.at_css(".check-duration").text.strip }).to eq([ "45 ms", "1.2 s", "3 ms", "80 ms", "7 ms", "15 ms" ])
+      expect(rows.map { |row| row.at_css(".check-priority").text.strip }).to eq(%w[must must must must must should])
+    end
+```
+
+Six rows in manifest order with status words, the time as text and as a `datetime`, the durations ("1.2 s") and the priorities.
+
+```ruby
+    it "shows the seed entry with Kit and found while building, and the month block" do
+      page = board_page
+      incident = page.at_css("li.incident")
+
+      expect(text_of(incident.at_css(".incident-title"))).to eq("Kit accepted the same refresh token twice")
+      expect(text_of(incident.at_css(".incident-cause"))).to eq("Kit")
+      expect(text_of(incident)).to include("found while building")
+      expect(text_of(incident.at_css(".incident-fix"))).to eq("15 min")
+      expect(text_of(incident.at_css(".incident-human"))).to eq("15 min")
+      expect(text_of(page.at_css(".month-label"))).to eq("December 2026")
+    end
+```
+
+The seed entry: title, cause Kit, "found while building", 15 min to fix and 15 human minutes. The month block.
+
+```ruby
+    it "explains how it works: the counter rules, the burst sentence and where the JSON is" do
+      how = text_of(board_page.at_css("section.how"))
+
+      expect(how).to include("Kit causes reset the Kit sign")
+      expect(how).to include("our code and infrastructure reset ours")
+      expect(how).to include("investigating")
+      expect(how).to include("cause pending")
+      expect(how).to include("milestone reader")
+      expect(how).to include("/incidents.json")
+      expect(how).to match(/whole UTC days/)
+      %w[contract_drift webhook_round_trip signature_replay token_health milestone_correctness rate_budget].each { |id| expect(how).to include(id) }
+    end
+```
+
+"How this works" holds the counter rules, the burst sentence, the six check ids and the JSON address.
+
+```ruby
+    it "puts the header and the footer outside main, so they are the banner and contentinfo landmarks, with one h1" do
+      page = board_page
+
+      expect(page.css("body > header, body > footer").map(&:name)).to eq(%w[header footer])
+      expect(page.css("main header, main footer")).to be_empty
+      expect(page.css("main").size).to eq(1)
+      expect(page.css("h1").size).to eq(1)
+      expect(page.at_css("body > header h1")).to be_present
+    end
+```
+
+The landmark example. `body > header, body > footer` finds only a header and a footer that are direct children of `<body>`, and they must be the two, in that order. No header or footer may sit inside `<main>`, there is exactly one `main` and one `h1`, and the `h1` is in the banner.
+
+```ruby
+    it "shows no duration for a run that has none, and does not invent 0 ms" do
+      CheckRun.where(check_id: "contract_drift").update_all(duration_ms: nil)
+      get "/"
+      row = check_row(board_page, "contract_drift")
+
+      expect(row.at_css("time.check-time")).to be_present
+      expect(row.at_css(".check-duration")).to be_nil
+      expect(row.text).not_to include("0 ms")
+    end
+```
+
+A run with no duration (`update_all(duration_ms: nil)` writes the column directly) still shows its time, shows no `.check-duration` element and never the text "0 ms".
+
+```ruby
+    it "ends with the footer: independent, not made by Kit" do
+      expect(text_of(board_page.at_css("footer"))).to eq("Days Since is independent, not made by Kit.")
+    end
+  end
+```
+
+The footer: "independent, not made by Kit" (I-08).
+
+```ruby
+  describe "a fresh install: the seeds and no check run (AC-002)" do
+    before do
+      load_seeds
+      get "/"
+    end
+
+    it "says not run yet on every row, shows no time and no pass, and still shows the signs and the seed entry" do
+      page = board_page
+      rows = page.css("li.check")
+
+      expect(rows.size).to eq(6)
+      expect(rows.map { |row| row.at_css(".check-status").text.strip }).to eq([ "not run yet" ] * 6)
+      expect(rows.flat_map { |row| row.css("time").to_a }).to be_empty
+      expect(rows.map { |row| text_of(row) }.join(" ")).not_to match(/\bpass\b/)
+      expect(page.css("section.sign").size).to eq(2)
+      expect(text_of(page.at_css("li.incident .incident-title"))).to eq("Kit accepted the same refresh token twice")
+    end
+  end
+```
+
+AC-002. With the seeds and no run, all six rows say "not run yet", none has a time and none says pass, and the signs and the seed entry still show.
+
+```ruby
+  describe "no incident at all (the empty state)" do
+    it "says No incidents yet., shows an empty month and counts both signs from the launch date" do
+      Incident.delete_all
+
+      get "/"
+      page = board_page
+
+      expect(text_of(page.at_css(".timeline-empty"))).to eq("No incidents yet.")
+      expect(page.css("li.incident")).to be_empty
+      expect(text_of(page.at_css(".month-incidents"))).to eq("0")
+      expect(text_of(page.at_css(".month-median"))).to eq("no fixes yet")
+      expect(text_of(page.at_css(".month-human"))).to eq("0 min")
+      expect(%w[kit ours].map { |name| [ sign(page, name).at_css(".sign-days").text, sign(page, name).at_css(".sign-state").text.strip ] }).to eq([ %w[3 ok] ] * 2)
+    end
+  end
+```
+
+The empty state: no incident at all. "No incidents yet.", zero incidents in the month, "no fixes yet", zero minutes, and both signs count from the launch date.
+
+```ruby
+  describe "rendered states (QA-08 b to d)" do
+    it "puts investigating on both signs, with their numbers, for an open incident with no cause" do
+      make_open_incident(cause: nil)
+
+      get "/"
+      page = board_page
+
+      %w[kit ours].each do |name|
+        expect(sign(page, name).at_css(".sign-state").text.strip).to eq("investigating")
+        expect(sign(page, name).at_css(".sign-days").text).to eq("3")
+      end
+      expect(text_of(page.at_css("li.incident .incident-cause"))).to eq("investigating")
+      expect(text_of(page.at_css("li.incident .incident-fix"))).to eq("still open")
+    end
+
+    it "puts investigating on the Kit sign only for an open Kit incident" do
+      make_open_incident(cause: "kit")
+
+      get "/"
+      page = board_page
+
+      expect(sign(page, "kit").at_css(".sign-state").text.strip).to eq("investigating")
+      expect(sign(page, "ours").at_css(".sign-state").text.strip).to eq("ok")
+    end
+
+    it "labels a closed pending incident cause pending, and a closed Kit one Kit with its time to fix" do
+      make_closed_incident(check_id: "rate_budget", cause: "pending", opened_at: BoardRequests::NOW - 5.hours, closed_at: BoardRequests::NOW - 4.hours)
+      make_closed_incident(check_id: "webhook_round_trip", cause: "kit", opened_at: BoardRequests::NOW - 9.hours, closed_at: BoardRequests::NOW - 7.hours - 55.minutes)
+
+      get "/"
+      page = board_page
+      rows = page.css("li.incident")
+
+      expect(rows.map { |row| text_of(row.at_css(".incident-cause")) }).to eq([ "cause pending", "Kit" ])
+      expect(text_of(rows.last.at_css(".incident-fix"))).to eq("1 h 5 min")
+      expect(text_of(rows.first.at_css(".incident-human"))).to eq("not recorded yet")
+    end
+  end
+```
+
+QA-08 cases (b), (c) and (d) as rendered: investigating on both signs, Kit only, and the labels "cause pending" and "Kit" with a time to fix of "1 h 5 min".
+
+```ruby
+  describe "the Kit connection (AC-010, AC-012 board phrases; the connection lost example name feeds AC-012's -e)" do
+    it "shows Kit not connected, and one plain sentence about the checks, when there is no connection" do
+      allow(Canary::KitAccess).to receive(:connection_state).and_return(nil)
+
+      get "/"
+
+      expect(text_of(board_page.at_css("p.connection"))).to include("Kit not connected")
+      expect(text_of(board_page.at_css("p.connection"))).to include("report error")
+    end
+
+    it "shows Kit connection lost in the token_health row instead of its status when the connection is lost" do
+      allow(Canary::KitAccess).to receive(:connection_state).and_return({ status: "lost" })
+      make_run("token_health", status: "pass")
+
+      get "/"
+      page = board_page
+
+      expect(text_of(check_row(page, "token_health"))).to include("Kit connection lost")
+      expect(check_row(page, "token_health").at_css(".check-status").text.strip).to eq("Kit connection lost")
+      expect(page.css("p.connection")).to be_empty
+    end
+
+    it "shows neither phrase when the connection is active" do
+      allow(Canary::KitAccess).to receive(:connection_state).and_return({ status: "active" })
+
+      get "/"
+
+      expect(response.body).not_to include("Kit not connected")
+      expect(response.body).not_to include("Kit connection lost")
+    end
+  end
+```
+
+The connection phrases. "Kit not connected" with a sentence about checks, "Kit connection lost" in the `token_health` row in place of its status, and neither phrase when active. One description contains "connection lost" so AC-012's `-e` filter selects it.
+
+```ruby
+  describe "accessibility structure (AC-007)" do
+    it "has lang en, one h1, a name on each sign with title, number and state, and a datetime on every time tag" do
+      load_seeds
+      Canary::Manifest.checks.each { |check| make_run(check.id) }
+      make_open_incident(cause: "kit")
+
+      get "/"
+      page = board_page
+
+      expect(response.body).to include('<html lang="en"')
+      expect(page.css("h1").size).to eq(1)
+      expect(sign(page, "kit")["aria-label"]).to eq("Days since Kit surprised us: 4 days, investigating")
+      expect(sign(page, "ours")["aria-label"]).to eq("Days since we surprised ourselves: 3 days, ok")
+      expect(page.css("time").size).to be > 6
+      expect(page.css("time").map { |node| node["datetime"] }).to all(match(BoardHelpers::TIME_FORMAT))
+    end
+  end
+```
+
+AC-007 structure: `lang="en"`, one `h1`, a name on each sign with title, number and state, and a `datetime` on every `<time>`. The Kit sign says 4 days because the seed closed on 29 Nov.
+
+```ruby
+  describe "no inline code, and the policy header" do
+    before do
+      load_seeds
+      make_open_incident(cause: nil)
+      get "/"
+    end
+
+    it "sends a Content-Security-Policy with default-src none and no unsafe-inline or unsafe-eval" do
+      policy = response.headers["Content-Security-Policy"]
+
+      expect(policy).to include("default-src 'none'")
+      expect(policy).to include("style-src 'self'")
+      expect(policy).not_to include("unsafe-inline")
+      expect(policy).not_to include("unsafe-eval")
+    end
+
+    it "has no script, style element, style attribute or on-event attribute, and no long dash" do
+      body = response.body
+
+      expect(body).not_to match(/<script/i)
+      expect(body).not_to match(/<style/i)
+      expect(body).not_to match(/\sstyle\s*=/i)
+      expect(body).not_to match(/\son[a-z]+\s*=/i)
+      expect(body).not_to include("–")
+      expect(body).not_to include("—")
+    end
+  end
+```
+
+The policy header has `default-src 'none'` and neither `unsafe-inline` nor `unsafe-eval`. The body has no `<script`, `<style`, `style=` or `on...=` and no long dash.
+
+```ruby
+  describe "caching (Scope 2, review R8)" do
+    before { load_seeds }
+
+    it "sends max-age=0, public, must-revalidate, an ETag and no cookie" do
+      get "/"
+
+      expect(response.headers["Cache-Control"]).to eq("max-age=0, public, must-revalidate")
+      expect(response.headers["ETag"]).to be_present
+      expect(response.headers["Set-Cookie"]).to be_nil
+    end
+
+    it "answers 304 to a repeat request with If-None-Match, and 200 once a visible CheckRun lands" do
+      get "/"
+      etag = response.headers["ETag"]
+
+      get "/", headers: { "If-None-Match" => etag }
+      expect(response).to have_http_status(:not_modified)
+
+      make_run("contract_drift", status: "fail", ran_at: BoardRequests::NOW - 3.minutes, duration_ms: 99)
+      get "/", headers: { "If-None-Match" => etag }
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["ETag"]).not_to eq(etag)
+    end
+
+    it "answers 200 on the next UTC day, because the days change" do
+      get "/"
+      etag = response.headers["ETag"]
+
+      travel_to(Time.utc(2026, 12, 4, 0, 0, 1))
+      get "/", headers: { "If-None-Match" => etag }
+
+      expect(response).to have_http_status(:ok)
+    end
+  end
+```
+
+Caching: the header, an ETag, no cookie. A repeat request with `If-None-Match` gets 304. A new `CheckRun` that looks different gets 200. The next UTC day gets 200 because the days change.
+
+```ruby
+  describe "routes (review item 40)" do
+    it "answers HEAD / and HEAD /incidents.json with 200, no body and the same Cache-Control" do
+      [ "/", "/incidents.json" ].each do |path|
+        head path
+
+        expect(response).to have_http_status(:ok), path
+        expect(response.body).to eq("")
+        expect(response.headers["Cache-Control"]).to eq("max-age=0, public, must-revalidate")
+      end
+    end
+
+    it "answers 404 to /nope and /incidents" do
+      %w[/nope /incidents].each do |path|
+        get path
+
+        expect(response).to have_http_status(:not_found), path
+      end
+    end
+
+    it "answers GET / with Accept: application/json as 200 text/html" do
+      get "/", headers: { "Accept" => "application/json" }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("text/html")
+    end
+
+    it "keeps /up at 200" do
+      get "/up"
+      expect(response).to have_http_status(:ok)
+    end
+  end
+```
+
+Routes: HEAD gives 200 with an empty body and the same header, `/nope` and `/incidents` are 404, and `Accept: application/json` on `/` still gets `text/html`.
+
+```ruby
+  describe "text from incidents is escaped (review item 39)" do
+    let(:attack) { "<script>alert(1)</script>" }
+    let(:other) { %("><img src=x onerror=alert(1)>) }
+
+    it "shows the markup as text in the title, the note and the evidence, and creates no element from it" do
+      make_closed_incident(cause: "kit", title: attack, note: other, evidence: { "path" => attack, other => 1 })
+
+      get "/"
+      page = board_page
+
+      expect(response.body).to include("&lt;script&gt;alert(1)&lt;/script&gt;")
+      expect(response.body).not_to include("<script")
+      expect(response.body).not_to include("<img src=x")
+      expect(page.css("script")).to be_empty
+      expect(page.css("img")).to be_empty
+      expect(page.css("[onerror]")).to be_empty
+      expect(text_of(page.at_css(".incident-title"))).to eq(attack)
+    end
+
+    it "links github_issue_url only when it starts with https://github.com/, and shows anything else as text" do
+      make_closed_incident(check_id: "rate_budget", cause: "kit", github_issue_url: "javascript:alert(1)",
+                           opened_at: BoardRequests::NOW - 9.hours, closed_at: BoardRequests::NOW - 8.hours)
+      make_closed_incident(check_id: "webhook_round_trip", cause: "kit", github_issue_url: "https://github.com/kit/days-since/issues/7")
+
+      get "/"
+      page = board_page
+
+      links = page.css("li.incident a").map { |a| a["href"] }
+      expect(links).to eq([ "https://github.com/kit/days-since/issues/7" ])
+      expect(response.body).not_to match(/href="javascript:/i)
+      expect(text_of(page.css("li.incident").last)).to include("javascript:alert(1)")
+    end
+  end
+```
+
+XSS. An incident whose title, note and evidence hold `<script>` and an `onerror` image. The body holds the escaped forms and creates no element from them (the spec checks the parsed document, because the escaped text still contains the letters `onerror=`). A `javascript:` issue address is shown as text and not linked, and an `https://github.com/` address is linked.
+
+```ruby
+  describe "the board is open to every browser (review R14)" do
+    let(:safari15) { "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Safari/605.1.15" }
+
+    it "answers 200 to an old Safari, while /admin keeps its modern-browser gate" do
+      get "/", headers: { "User-Agent" => safari15 }
+      expect(response).to have_http_status(:ok)
+
+      get "/admin", headers: { "User-Agent" => safari15, "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "dev") }
+      expect(response).to have_http_status(:not_acceptable)
+    end
+  end
+```
+
+An old Safari 15 gets 200 on the board and 406 on `/admin`, which proves the board is open to all browsers and `ApplicationController` is unchanged.
+
+```ruby
+  describe "the policy stays on the board (review R7)" do
+    it "sends no Content-Security-Policy on /up or on /admin" do
+      get "/up"
+      expect(response.headers["Content-Security-Policy"]).to be_nil
+
+      get "/admin", headers: { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "dev") }
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Content-Security-Policy"]).to be_nil
+    end
+  end
+```
+
+The policy stays on the board: `/up` and `/admin` send no Content-Security-Policy.
+
+```ruby
+  describe "the Kit connection keeps its details off the page" do
+    it "shows nothing of expires_at, baseline_total or refresh_reuse_accepted" do
+      allow(Canary::KitAccess).to receive(:connection_state).and_return(
+        { status: "active", expires_at: Time.utc(2027, 1, 1), baseline_total: 150, refresh_reuse_accepted: true }
+      )
+
+      get "/"
+
+      expect(response.body).not_to match(/baseline_total|expires_at|refresh_reuse|2027-01-01/)
+      expect(response.body).not_to match(/\b150\b/)
+    end
+  end
 end
 ```
 
-The second checks `GET /up` returns 200. That is the address the deploy script and the live check use.
+An active connection with an expiry, a baseline of 150 and a reuse flag shows none of them on the page.
 
 ### src/spec/spec_helper.rb
 <!-- sha: 734a8f544fc8 -->
@@ -820,4 +1446,5809 @@ end
 ```
 
 With no token in the environment, the task explains what is needed, never builds a client, and exits 1.
+
+### src/spec/support/webhook_signing.rb
+<!-- sha: b087e9cb14bc -->
+
+Helpers that sign a delivery the way Kit does, so specs can play Kit. See [how a delivery is signed](../03-kit.md#webhooks-how-a-delivery-is-signed-slice-1).
+
+```ruby
+  def sign_delivery(raw_body, secret: TEST_SECRET, t: Time.now.to_i)
+    "t=#{t},v1=#{OpenSSL::HMAC.hexdigest('SHA256', secret, "#{t}.#{raw_body}")}"
+  end
+```
+
+Returns the `X-Kit-Signature` value: `t=`, the time, `,v1=`, and the HMAC-SHA256 of `"<t>.<body>"` as hex. `TEST_SECRET` is `test_webhook_secret`. Specs use this secret and never a value from `.env`.
+
+`webhook_headers` builds the four headers of a Kit delivery (User-Agent `Kit-Webhooks/2.0`, content type, `X-Kit-Delivery`, signature) and lets a spec swap any of them. `created_raw_body` and `tag_added_raw_body` read the real captured bodies from the fixtures. `build_delivery` makes a body from a list of `{id:, type:, subscriber_id:}` hashes, for specs that need many events.
+
+```ruby
+RSpec.configure do |config|
+  config.include WebhookSigning
+
+  config.around do |example|
+    ...
+  end
+end
+```
+
+`config.include` adds the helpers to every spec. `config.around` wraps every example. It saves the two secret variables, sets `KIT_WEBHOOK_SECRET` to the test secret, deletes `KIT_WEBHOOK_SECRET_PREVIOUS`, runs the example, and restores the originals in an `ensure` (which runs even when the example fails). This matters because `./rd` loads `.env`, so the real secret is in the test process. No spec may depend on it or print it.
+
+### src/spec/support/time_helpers.rb
+<!-- sha: 68c8e999e900 -->
+
+Adds Rails' `travel_to` and `travel` to every spec (`ActiveSupport::Testing::TimeHelpers`) and calls `travel_back` after each example so a fake clock never leaks into the next one. See [time travel in specs](../02-rails.md#time-travel-in-specs).
+
+### src/spec/lib/webhooks/signature_spec.rb
+<!-- sha: 93832e99d193 -->
+
+Tests `Webhooks::Signature` on its own (CON-days-since-002 I-02). The helper `verify(header, body, now:)` wraps the call. The examples, in groups:
+
+- **The test vector.** `sign_delivery` over the 307-byte fixture body at `t=1795961459` must equal the fixed header from the contract, and `verify` must accept it. A changed fixture would fail the length check.
+- **One byte changes.** A different character in the body, in `t`, or in the secret each give `:bad_signature`.
+- **Malformed headers.** A table of bad headers (`v0`, uppercase hex, the redacted capture, 63 and 65 digits, no `t`, 8 or 12 digit `t`, a trailing newline, empty, `nil`). The loop `{...}.each do |label, header| it "..." do ... end end` creates one example per row. Each must give `:bad_signature` and not raise. One more example reads the schema file and checks its pattern is the one we copied into the code, and another proves a bad header with an old `t` is `bad_signature`, not `stale`.
+- **Leading zero.** A header with `t=01795961459`, signed over those exact digits, verifies.
+- **The window.** Exactly 300 seconds old or ahead is `:ok`, 301 either way is `:stale`, and a stale delivery with a wrong `v1` is `:stale` without any compare being called (`expect(...).not_to receive(:secure_compare)`).
+- **Constant-time compare.** `expect(ActiveSupport::SecurityUtils).to receive(:secure_compare).at_least(:once).and_call_original` fails if the code is changed to use `==`.
+- **Rotation.** With `KIT_WEBHOOK_SECRET_PREVIOUS` set, a signature from the previous secret passes and one from a third secret fails. With it unset or blank, the previous secret fails.
+- **Empty secret.** With the secret unset, empty or blank, nothing verifies, not even a delivery signed with the empty string.
+
+Slice 4 change: Slice 4 adds tests for `sign`: it reproduces the CON-002 section 5 vector and refuses a blank secret.
+
+### src/spec/requests/webhooks_signature_spec.rb
+<!-- sha: 21875485ee5b -->
+
+The request spec for `POST /webhooks/kit`. It sends real requests through the whole Rails stack (`type: :request`). It covers every row of the contract's response table, and it is the check for AC-020 and AC-025. Example names that contain `malformed` or `too_large` are picked by the acceptance check's `-e` filter.
+
+```ruby
+  before do
+    WebMock.disable_net_connect!
+    Rails.logger.broadcast_to(Logger.new(log_io))
+  end
+
+  after do
+    Rails.logger.stop_broadcasting_to(Rails.logger.broadcasts.last)
+    expect(WebMock).not_to have_requested(:any, /.*/)
+  end
+```
+
+Before each example, network calls are blocked and a second logger writing into a `StringIO` is attached to the Rails logger, so the spec sees the whole Rails log. After each example the logger is detached and the spec asserts that no HTTP request was made at all (I-06: no Kit call in the request).
+
+Helpers: `deliver` posts a raw body with signed headers, `expect_refused(status, error)` checks status, body, that the body matches the `RESPONSE` schema, zero rows and zero jobs, and `expect_still_working` posts a fresh valid delivery to prove the endpoint still answers 200 after a refusal.
+
+The groups:
+
+- **Frozen clock.** Every example runs with `freeze_time`, so "now" is one value and a `t` of now plus or minus 301 cannot flip across a second boundary (the replay example calls `travel_back` first, because it moves the clock itself). The capture logger is kept in a `let`, and that exact logger is detached afterwards.
+- **A valid delivery.** One row with exactly the fixture's values, one job whose arguments are `[[event id]]`. The same delivery again gives `duplicates: 1`, no new row, no new job. A mix of seen and new ids enqueues only the new one. A repeated id inside one body counts as a duplicate. An event with `data: {}` stores `subscriber_id` `nil`. A `created` value that is not a date stores `nil` and still gives 200. The real tag-added capture is accepted. 100 events are accepted.
+- **An enqueue that fails, and a delivery that arrives again.** The job setting `enqueue_after_transaction_commit` must be `false`. With `perform_later` stubbed to raise, the rows are rolled back and the answer is 500 (the example sets `show_exceptions` to `:all` for it, because a spec normally re-raises an unexpected error). A repeated delivery 4 minutes later queues nothing, 6 minutes later queues the still-unprocessed id again, and an old but processed row is not queued.
+- **Refusals.** Missing, empty and wrong `v1`: 401 `bad_signature`. `t` 301 seconds old or ahead: 401 `stale`. A replay at 300 seconds (with `travel_to`) gives 200 with `duplicates: 1`, and at 301 seconds gives 401 `stale`. A stale body that is not JSON is `stale`, not 400, which proves the signature is checked before parsing.
+- **Order of work.** An oversized body with a wrong signature is 413, so size comes first. Two spies prove that `JSON.parse` and `ActiveSupport::JSON.decode` are never called for an unsigned, stale or wrong-signature body, and that for a valid delivery `Signature.verify` is called before `JSON.parse` (`.ordered`). Note that the fixture is read before the spy starts, because loading a fixture itself calls `JSON.parse`.
+- **malformed.** A table of bodies (not JSON, a list, scalars, empty events, bad id, string subscriber id, no `delivery_id`, nesting 200 deep, invalid UTF-8). Each is 400 `malformed`, with no rows, no job, a log line that contains the delivery number and none of `Canary2`, `first_name`, `email_address`, `canary@example.com` or `"events"`. Then 101 events, and a check that a hostile `X-Kit-Delivery` (empty, letters, a newline, an email, 40 digits, missing) is logged as `unknown`.
+- **too_large.** A signed body of 1 MiB plus 1 byte is 413. A body of exactly 1 MiB is not refused for size (it fails later as malformed), which proves the boundary. A body with no `Content-Length` (sent in chunks) is also 413: `rack-test` always adds a length, so the example builds the request by hand with `Rack::MockRequest.env_for`, deletes `CONTENT_LENGTH`, sets `Transfer-Encoding: chunked` and calls `Rails.application.call(env)`. Another example proves the body is never read when `Content-Length` already says it is too big (`expect_any_instance_of(ActionDispatch::Request).not_to receive(:raw_post)`).
+- **The Rails log.** After a valid delivery and several refusals, the whole log holds none of the sensitive words. This is the example that fails without the `process_action` override.
+- **Secrets and content types.** The previous secret is accepted. With no secret set, a delivery signed with `""` is 401. The same bytes sent as `text/plain` or `application/x-www-form-urlencoded` still verify, which proves the HMAC input is the raw bytes. An old-Chrome user agent gets 200 when signed and 401 JSON (not an HTML 406) when unsigned.
+
+### src/spec/requests/csrf_spec.rb
+<!-- sha: f4214142c9c1 -->
+
+Proves that CSRF protection is skipped for the webhook action and nowhere else (I-09). The test environment turns forgery protection off, so an `around` hook turns it on for each example and restores it after. The first example checks it really is on, so the next ones are not trivially true.
+
+A token-less, correctly signed `POST /webhooks/kit` must still give 200. For the other half, the admin route does not exist until Slice 4, so the file defines a small `CsrfProbeController < ApplicationController` and uses `with_routing` to draw `PATCH /admin/incidents/:id` to it for one example. A POST with `_method=patch` (Rack turns it into a PATCH) and valid basic auth but no token must give 422. When the admin controller arrives in Slice 4 the example moves to the real route.
+
+Slice 4 change: Slice 4 replaces the probe controller with the real example: a token-less POST with `_method=patch` and valid basic auth to `/admin/incidents/:id` gets 422 and the incident is unchanged.
+
+Review fix 5 change: both CSRF examples now assert the exception class, `ActionController::InvalidAuthenticityToken`, read from the `process_action.action_controller` notification (amendment 41), so a 422 from some other cause cannot pass. A new example sends a JSON PATCH with no `X-CSRF-Token` and expects the same class (amendment 38).
+
+Evaluator fix change: a new group, "the order of the checks", proves the password is asked before the token. With the forgery check on, a PATCH with no password and no token gets 401, and so does one with a wrong password. The right password and no token gets 422 with `InvalidAuthenticityToken`. The right password with the token read from the `/admin` page gets 200 and classifies the incident. In every refused case the incident is unchanged and, for the 401 cases, no token exception was raised at all.
+
+### src/spec/jobs/process_delivery_job_spec.rb
+<!-- sha: c3eea796be98 -->
+
+Tests `ProcessDeliveryJob` and idempotency (I-05, QA-03) and holds the property test for AC-021. The handlers are replaced with spies (`allow(Milestones::Detector).to receive(:call) { ... }`), which record each call. The job is the thing under test, not the handlers.
+
+- **Dispatch.** `subscriber.created` calls the detector then the round trip, once, with the row (`.ordered`). A tag event calls neither. An unknown type calls neither, is kept, and is logged once per type per run. An id with no row is ignored.
+- **Running twice** calls the handlers zero more times, because of the `processed_at` guard.
+- **A handler that raises.** The job raises, `processed_at` stays `nil` for that event and the next one, and no handler runs for the second event. After the fault is removed a re-run calls the detector once for each, and a third run calls nothing. Another example checks the job has no `retry_on`.
+- **Through the endpoint.** The same delivery posted twice, and one event id arriving in two different deliveries, each give one row and one handler call.
+- **The property test** (tagged `:property`). `Random.new(1)` is a random generator with a fixed seed that only this test uses (passed to `rand` and `sample`), so the run is the same every time and the global generator is left alone. It runs 250 cases. Each case makes a pool of 10 ids with a fixed type each, builds 1 to 8 deliveries of 1 to 5 events drawn from the pool (so ids repeat inside and across deliveries), posts each signed, and performs the queued jobs after every post or, half of the time, all at the end. Checks: one row per distinct id, the `received` totals add up to the number of distinct ids, `duplicates` equals events sent minus distinct ids, and each `subscriber.created` id has exactly one detector call and one round-trip call, while other types have none. A plain `250.times` loop does the job of a property-testing library.
+
+Review fix 1 change: the property test now runs 200 cases (it was more), each with 1 to 5 deliveries, from `Random.new(1)`. That keeps the case count above the brief's 200 and the run time down.
+
+### src/spec/performance/webhook_latency_spec.rb
+<!-- sha: 92d0f82e00ce -->
+
+The latency check, AS QA-01 and AC-022. The first example builds 50 deliveries of 100 events each with fresh UUIDs (so every post inserts 100 real rows, about 14 KB each), posts them one by one, and times each with `Process.clock_gettime(Process::CLOCK_MONOTONIC)`, a clock that never jumps. It checks every answer is 200 with `received: 100`, prints p50, p95 and max, and asserts p95 under 1 second and max under 10. The numbers are for the Docker container's SQLite, not the VPS. Jobs are not performed.
+
+The limits are `let` values, not constants, so they do not leak into other specs. The two helpers `percentile` (nearest rank: `sorted[(fraction * n).ceil - 1]`) and `verdict` are shared. The second example is the proof that the check can fail: it replaces `Webhooks::Ingest.call` with a stub that sleeps 1.1 seconds, posts 3 deliveries, and asserts the verdict is `:fail`. That is cheap (about 4 seconds), unlike a stub sleeping per insert, which would take two minutes.
+
+### src/spec/architecture/privacy_spec.rb
+<!-- sha: cb529de9c625 -->
+
+QA-07 and I-07: no email, name, fields, payload or raw body is stored. `forbidden_column?` holds the rule (a name matching `email`, `payload`, `raw_body` or `first_name`, or exactly `fields`) so the real check and its self-test use the same code. One example checks that the parameter log filter hides `first_name`, `fields` and an email key. One example scans every column of every table in the database. One checks the rule on sample names. One pins `webhook_events` to exactly the contract's columns plus `id` and the timestamps. The last posts the real fixture (which holds `canary@example.com` and `Canary2`, and the example first asserts that) and checks that the stored rows, as JSON, hold neither, nor anything that looks like an email. The part of QA-07 that scans `CheckRun.evidence` is added in Slice 4, when that table exists.
+
+Slice 4 change: Slice 4 adds a scan: it runs two checks against stubbed Kit answers that echo an email and a token, and looks through every stored `CheckRun`, incident evidence, note and title. The only email-shaped text allowed is `x@example.com`.
+
+Review fix 2 change: the endpoint list stub is now realistic (`webhook_endpoints_body`), so the 422 path really runs. A new example (amended test 23) makes Kit answer 422 with a message that holds an email and a token-looking string. It then asserts that none of that text, and not the message, is in any `CheckRun` or `Incident` evidence or note, in the logs, or on the admin page. (`/incidents.json` does not exist until Slice 5, so the admin page body stands in for it.)
+
+**Slice 5 additions.** Two parts were added for AC-053. Part (a) extends the existing scenario so that the public pages are read after it. Part (b) is a new group. See [the board](../04-our-app.md#the-public-board-slice-5).
+
+```ruby
+      # AC-053, the page half (a): the public board and the public JSON, read after that scenario, hold no email
+      # and no token.
+      [ "/", "/incidents.json" ].each do |path|
+        get path
+        expect(response).to have_http_status(:ok), path
+        expect(emails_in(response.body)).to eq([]), path
+        expect(response.body).not_to include(token), path
+      end
+    end
+  end
+```
+
+The first comment line says what part (a) is: the public board and the JSON are read after the canary scenario above has stored its rows, and neither may hold an email or a token. `[ "/", "/incidents.json" ].each do |path|` loops over the two public addresses, like a `for...of` over an array in TypeScript. `get path` makes the request through the whole Rails stack, because this is a request spec. `expect(response).to have_http_status(:ok), path` checks for 200, and the second argument after the comma is the failure message, so a red run names the address. `emails_in` is the file's own helper that returns every email-shaped text in a string, and `eq([])` means none. `not_to include(token)` checks the secret itself is nowhere in the body. The two `end` lines close the loop and the scenario's example.
+
+```ruby
+  # AC-053, the page half (b). The scenario above stores no email at all, so on its own it proves little about
+  # what the board shows. Here an incident goes through the model (before_save masks it) with an email and a token
+  # in the evidence and the note, and the board must show only the masked forms (sprint review item 37).
+  describe "what the board shows of a stored incident (AC-053)" do
+    it "shows x@example.com and <redacted> in the evidence block, and neither the email nor the token anywhere" do
+      Incident.create!(
+        check_id: "contract_drift", title: "Kit changed an answer", cause: "kit", opened_at: Time.utc(2026, 12, 2, 3), closed_at: Time.utc(2026, 12, 2, 4),
+        last_failed_at: Time.utc(2026, 12, 2, 3), note: "Bearer tok_LEAK_1a2b owner@example.org",
+        evidence: { "reason" => "owner@example.org rejected", "access_token" => "tok_LEAK_1a2b" }
+      )
+
+      get "/"
+      page = Nokogiri::HTML(response.body)
+      html = response.body
+      get "/incidents.json"
+      json = response.body
+
+      shown = page.at_css("li.incident details pre").text
+      expect(shown).to include("x@example.com")
+      expect(shown).to include("<redacted>")
+      [ html, json ].each do |body|
+        expect(body).not_to include("owner@example.org")
+        expect(body).not_to include("tok_LEAK_1a2b")
+        expect(emails_in(body)).to eq([])
+      end
+      expect(JSON.parse(json).fetch("incidents").flat_map(&:keys)).not_to include("evidence")
+    end
+  end
+end
+```
+
+Part (b). The three comment lines explain why it exists: the scenario above stores no email at all, so it proves little about what the board would show. This group stores a dirty incident on purpose. `describe ... do` opens a named group and `it ... do` one example. `Incident.create!` saves a row through the model, so the model's `before_save` masks the evidence and the note on the way in. The note has a bearer token and an email, and the evidence has an email in a sentence and an `access_token` key. `get "/"` and then `Nokogiri::HTML(response.body)` turn the page into a document you can query. The next two lines keep the raw HTML text and read `/incidents.json`. `page.at_css("li.incident details pre").text` finds the evidence block of the first incident and takes its text. The `include` lines say the block shows the masked forms `x@example.com` and `<redacted>`. The `[ html, json ].each` loop then checks both bodies: the real email address is absent, the token is absent, and `emails_in` finds nothing that is not the masked form. The last `expect` parses the JSON and checks that no incident has an `evidence` key at all, because the JSON schema has none. The final `end` lines close the example, the group and the file's top-level `describe`.
+
+### src/spec/canary/checks/contract_drift_spec.rb
+<!-- sha: d5ae5c9e9151 -->
+
+Tests for `ContractDrift` (AC-041): a clean run passes, a renamed field fails with its path, new fields are not drift, errors and drift are told apart, each endpoint is called once, the time budget holds, and the whole story runs through `RunCheckJob`. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-041 (AS QA-06, CON-days-since-003 I-05): a changed Kit response opens one incident with the missing path,
+# keeps it open through the repeats, and closes it as cause pending on the next normal run.
+```
+
+A comment (AC-041): a changed Kit answer opens one incident with the missing path, keeps it open through repeats, and closes it as `pending` on the next normal run.
+
+```ruby
+RSpec.describe Canary::Checks::ContractDrift do
+```
+
+The check under test.
+
+```ruby
+  let(:check) { described_class.new(client: spec_client, timeout_s: 60) }
+  let(:ids) { %w[kit.account.get kit.subscribers.list kit.subscribers.list_total kit.tags.list kit.webhook_endpoints.list] }
+```
+
+`check` is built with a spec client and a 60 second limit. `ids` lists the five GET endpoints in order.
+
+```ruby
+  def endpoint_evidence(result, id) = result.evidence.fetch("endpoints").find { |e| e["id"] == id }
+```
+
+`endpoint_evidence` finds the evidence entry of one endpoint.
+
+```ruby
+  it "passes when all five GET endpoints return their real fixtures, and lists each with status 200 and no paths" do
+    stub_kit_gets
+
+    result = check.call
+
+    expect(result.status).to eq("pass")
+    expect(result.evidence["endpoints"].map { |e| e["id"] }).to eq(ids)
+    expect(result.evidence["endpoints"]).to all(include("result" => "pass", "http_status" => 200, "paths" => []))
+  end
+```
+
+Example 1. All five endpoints return their real fixtures: the result is a pass, every endpoint is listed in order, with status 200 and no failing paths.
+
+```ruby
+  it "fails with the missing path when plan.on_trial is renamed, naming the endpoint, the status and the key" do
+    stub_kit_gets("kit.account.get" => { status: 200, body: drifted_account_body })
+
+    result = check.call
+
+    expect(result.status).to eq("fail")
+    account = endpoint_evidence(result, "kit.account.get")
+    expect(account).to include("result" => "drift", "http_status" => 200)
+    expect(account["paths"]).to include("/account/plan/on_trial")
+    expect(account["paths"].join).not_to include("creator") # values are never kept, only paths
+    expect(ids - [ "kit.account.get" ]).to all(satisfy { |id| endpoint_evidence(result, id)["result"] == "pass" })
+  end
+```
+
+Example 2. When `plan.on_trial` is renamed the run fails. The account entry says `drift`, status 200 and the path `/account/plan/on_trial`. Only paths are kept, never values. The other four endpoints pass.
+
+```ruby
+  it "does not call a new field Kit added drift (schemas are lower bounds)" do
+    richer = kit_body("account_get").deep_dup
+    richer["account"]["brand_new_field"] = { "x" => 1 }
+    stub_kit_gets("kit.account.get" => { status: 200, body: richer })
+
+    expect(check.call.status).to eq("pass")
+  end
+```
+
+Example 3. A new field that Kit adds is not drift, because the schemas are lower bounds.
+
+```ruby
+  it "reports two drifted endpoints in one run, in one result" do
+    tags = kit_body("tags_list").deep_dup
+    tags["tags"].first.delete("name")
+    stub_kit_gets("kit.account.get" => { status: 200, body: drifted_account_body }, "kit.tags.list" => { status: 200, body: tags })
+
+    result = check.call
+
+    expect(result.status).to eq("fail")
+    drifted = result.evidence["endpoints"].select { |e| e["result"] == "drift" }.map { |e| e["id"] }
+    expect(drifted).to eq(%w[kit.account.get kit.tags.list])
+  end
+```
+
+Example 4. Two drifted endpoints (account and tags) are both reported in one result.
+
+```ruby
+  it "lets drift win over an error in the same run, and still checks the endpoints after the failing one" do
+    stub_kit_gets("kit.account.get" => { status: 200, body: drifted_account_body }, "kit.subscribers.list" => { status: 429, body: "" })
+
+    result = check.call
+
+    expect(result.status).to eq("fail")
+    expect(endpoint_evidence(result, "kit.subscribers.list")).to include("result" => "error", "http_status" => 429, "reason" => "rate_limited")
+    expect(endpoint_evidence(result, "kit.subscribers.list_total")["result"]).to eq("pass")
+    expect(endpoint_evidence(result, "kit.webhook_endpoints.list")["result"]).to eq("pass")
+  end
+```
+
+Example 5. Drift wins over an error in the same run (status `fail`), and the endpoints after the failing one are still checked.
+
+```ruby
+  it "makes a 401 on one endpoint an error for that endpoint only (token_health owns the auth signal)" do
+    stub_kit_gets("kit.tags.list" => { status: 401, body: kit_body("account_get.401") })
+
+    result = check.call
+
+    expect(result.status).to eq("error")
+    expect(endpoint_evidence(result, "kit.tags.list")).to include("result" => "error", "http_status" => 401, "error_class" => "Kit::Unauthorized")
+    expect(endpoint_evidence(result, "kit.account.get")["result"]).to eq("pass")
+    expect(result.evidence["error_class"]).to eq("Kit::Unauthorized")
+  end
+```
+
+Example 6. A 401 on one endpoint is an error for that endpoint only. The overall status is `error` and the class is `Kit::Unauthorized`. The token check owns the auth signal.
+
+```ruby
+  it "records a 200 that is not JSON as drift with an empty path, not as an exception" do
+    stub_kit_gets("kit.subscribers.list" => { status: 200, body: "<html>maintenance</html>" })
+
+    result = check.call
+
+    expect(result.status).to eq("fail")
+    expect(endpoint_evidence(result, "kit.subscribers.list")).to include("result" => "drift", "http_status" => 200, "paths" => [ "" ])
+  end
+```
+
+Example 7. A 200 that is not JSON (a maintenance page) is drift with an empty path, not an exception.
+
+```ruby
+  it "calls each endpoint exactly once, with no retry, even on a 503 (sprint review, resolution 6)" do
+    stub_kit_gets("kit.tags.list" => { status: 503, body: "" })
+
+    check.call
+
+    ids.each { |id| expect(a_request(:get, CanaryHelpers::ENDPOINTS.fetch(id).first)).to have_been_made.once }
+  end
+```
+
+Example 8. Each endpoint is called exactly once, with no retry, even on a 503.
+
+```ruby
+  describe "the time budget (sprint review, resolution 7)" do
+```
+
+A group for the time budget.
+
+```ruby
+    # A client whose every call takes 15 s on the clock and times out.
+```
+
+A comment: the fake client's every call takes 15 seconds on the clock and times out.
+
+```ruby
+    let(:slow_client) do
+      Class.new do
+        def initialize(spec) = @spec = spec
+        %i[account subscribers subscriber_total tags webhook_endpoints].each do |name|
+          define_method(name) do |*|
+            @spec.travel(15.seconds)
+            raise Kit::Unavailable.new("Kit did not answer: TimeoutError", kind: :timeout)
+          end
+        end
+      end.new(self)
+    end
+```
+
+`slow_client` is an anonymous class. For each of the five methods it moves the clock 15 seconds and raises `Kit::Unavailable` of kind `timeout`. The `kind` is what the check reads to say `timeout`.
+
+```ruby
+    it "stops starting Kit calls when less than the worst case of one call is left, and says which were not checked" do
+      freeze_time do
+        result = described_class.new(client: slow_client, timeout_s: 60).call
+
+        expect(result.status).to eq("error")
+        expect(result.evidence["endpoints"].map { |e| e["result"] }).to eq(%w[error error error error not_checked])
+        expect(result.evidence["endpoints"].last).to include("id" => "kit.webhook_endpoints.list", "reason" => "time budget")
+        expect(result.evidence["endpoints"].first).to include("reason" => "timeout", "http_status" => nil)
+      end
+    end
+```
+
+Example 9. The check stops starting calls when less than the worst case of one call is left. The first four are errors, the last is `not_checked` with the reason `time budget`, and the first says `timeout` with no status.
+
+```ruby
+    it "still reports a drift found before the budget ran out as fail" do
+      stub_kit_gets("kit.account.get" => { status: 200, body: drifted_account_body })
+      client = spec_client
+      allow(client).to receive(:subscribers) do
+        travel(50.seconds)
+        raise Kit::Unavailable.new("Kit did not answer: TimeoutError", kind: :timeout)
+      end
+
+      freeze_time do
+        result = described_class.new(client: client, timeout_s: 60).call
+
+        expect(result.status).to eq("fail")
+        expect(result.evidence["endpoints"].map { |e| e["result"] }).to eq(%w[drift error not_checked not_checked not_checked])
+      end
+    end
+```
+
+Example 10. A drift found before the budget ran out still gives `fail`: drift, then an error, then three `not_checked`.
+
+```ruby
+  end
+```
+
+`end` closes the budget group.
+
+```ruby
+  describe "through RunCheckJob (the AC-041 sequence)" do
+```
+
+A group for the whole sequence through `RunCheckJob`.
+
+```ruby
+    before { allow(Canary::KitAccess).to receive(:client).and_return(spec_client) }
+```
+
+Before each example, the Kit access seam answers with the spec client.
+
+```ruby
+    it "opens one incident on the first drift, keeps it through two repeats, and closes it as pending on the fourth run" do
+      days = (0..3).map { |n| Time.utc(2026, 12, 2, 3, 0, 0) + n.days }
+
+      3.times do |n|
+        travel_to(days[n])
+        stub_kit_gets("kit.account.get" => { status: 200, body: drifted_account_body })
+        RunCheckJob.perform_now("contract_drift")
+
+        incident = Incident.sole
+        expect(Incident.count).to eq(1), "run #{n + 1}"
+        expect(incident).to have_attributes(cause: nil, closed_at: nil, last_failed_at: days[n], opened_at: days[0])
+        expect(incident.evidence.dig("endpoints", 0, "paths")).to include("/account/plan/on_trial")
+        expect(incident.evidence.dig("endpoints", 0, "http_status")).to eq(200)
+      end
+      expect(CheckRun.count).to eq(3)
+
+      travel_to(days[3])
+      stub_kit_gets
+      RunCheckJob.perform_now("contract_drift")
+
+      expect(CheckRun.count).to eq(4)
+      expect(CheckRun.order(:ran_at).map(&:status)).to eq(%w[fail fail fail pass])
+      expect(Incident.count).to eq(1)
+      incident = Incident.sole
+      expect(incident).to have_attributes(cause: "pending", closed_at: CheckRun.order(:ran_at).last.ran_at, last_failed_at: days[2])
+      expect(incident.evidence["endpoints"].first["result"]).to eq("drift") # evidence stays the first failing run
+      expect(incident.note).to start_with("contract_drift failed at 2026-12-02T03:00:00Z:")
+    end
+```
+
+Example 11 (the AC-041 sequence). Three days of drift: each run writes a `CheckRun`, and there is always one incident, still open, with the first opened time, the latest failure time and the path in its evidence. On the fourth day Kit is normal: there are four runs (`fail fail fail pass`), one incident, closed with cause `pending` at the last run's time, `last_failed_at` from the third day, the evidence from the first failure and a note that starts with the check, the time and a colon.
+
+```ruby
+  end
+end
+```
+
+The last two `end`s close the group and the describe block.
+
+### src/spec/canary/checks/rate_budget_spec.rb
+<!-- sha: 829dd63e9319 -->
+
+Tests for `RateBudget` (AC-045): counts of 10, 299, 300 and 301 give pass, pass, fail, fail; old calls are ignored; no calls gives a peak of 0; a null cache store is an error; no request is made. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-045 (Should): the busiest minute of the last hour stays under 300 Kit calls (CON-days-since-001 section 7).
+RSpec.describe Canary::Checks::RateBudget do
+```
+
+A comment and the check under test.
+
+```ruby
+  let(:store) { ActiveSupport::Cache::MemoryStore.new }
+  let(:now) { Time.utc(2026, 12, 2, 3, 40, 30) }
+```
+
+A memory store and a fixed time.
+
+```ruby
+  before { allow(Rails).to receive(:cache).and_return(store) }
+```
+
+Before each example `Rails.cache` is that store.
+
+```ruby
+  # The store expires entries by the clock, so the counts must be written and read at the same frozen time.
+  around { |example| travel_to(now) { example.run } }
+```
+
+`around` wraps each example. `travel_to(now)` freezes the clock, because the store expires entries by the clock, so counts must be written and read at the same time.
+
+```ruby
+  def calls_in_minute(count, at:)
+    count.times { Kit::RateCounter.record(now: at) }
+  end
+```
+
+`calls_in_minute` records a number of calls at a given time.
+
+```ruby
+  def run = described_class.new(timeout_s: 30).call
+```
+
+`run` builds the check with a 30 second limit and calls it.
+
+```ruby
+  { 10 => "pass", 299 => "pass", 300 => "fail", 301 => "fail" }.each do |calls, status|
+    it "gives #{status} for #{calls} calls in the busiest minute" do
+      calls_in_minute(calls, at: now - 5.minutes)
+      calls_in_minute(3, at: now - 20.minutes)
+
+      result = run
+
+      expect(result.status).to eq(status)
+      expect(result.evidence).to eq("peak_per_minute" => calls)
+    end
+  end
+```
+
+A loop makes four examples from a hash: 10 and 299 calls pass, 300 and 301 fail. Each example also adds 3 calls in an older minute, to show the check looks at the busiest minute. The evidence is the peak.
+
+```ruby
+  it "passes with peak 0 when there were no calls" do
+    result = run
+
+    expect(result.status).to eq("pass")
+    expect(result.evidence).to eq("peak_per_minute" => 0)
+  end
+```
+
+Example: with no calls, the result is a pass with peak 0.
+
+```ruby
+  it "ignores calls older than an hour" do
+    calls_in_minute(400, at: now - 61.minutes)
+    calls_in_minute(7, at: now - 59.minutes)
+
+    expect(run.evidence).to eq("peak_per_minute" => 7)
+  end
+```
+
+Example: 400 calls 61 minutes ago are ignored, 7 calls 59 minutes ago count.
+
+```ruby
+  it "counts the minute that is running now" do
+    calls_in_minute(5, at: now)
+
+    expect(run.evidence).to eq("peak_per_minute" => 5)
+  end
+```
+
+Example: the minute that is running now is counted.
+
+```ruby
+  it "records an error, never a vacuous pass, when the cache store keeps nothing (NullStore)" do
+    allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::NullStore.new)
+
+    result = run
+
+    expect(result.status).to eq("error")
+    expect(result.evidence).to include("error_class" => "RateCounterUnavailable", "reason" => "rate counter not available here")
+  end
+```
+
+Example: with a null store the result is an error with the class name `RateCounterUnavailable` and a plain reason, never a vacuous pass.
+
+```ruby
+  it "needs no Kit connection and makes no request" do
+    run
+
+    expect(a_request(:any, /.*/)).not_to have_been_made
+  end
+```
+
+Example: the check makes no request at all (`a_request(:any, /.*/)` is WebMock's way to ask about any call).
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/canary/checks/signature_replay_spec.rb
+<!-- sha: 4e3c25b025ab -->
+
+Tests for `SignatureReplay`: four probes at our own webhook URL (forged, stale, replayed, fresh) with the exact headers section 9 describes, the pass and fail rules, the error cases, the time budget and the body copy. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-days-since-003 section 1.1, sprint review resolution 9: four probes at our own /webhooks/kit. A forged, a
+# stale and a replayed delivery must get 401, a fresh correctly signed one must get 200. No Kit call, no token.
+```
+
+A comment: four probes at our own `/webhooks/kit`. A forged, a stale and a replayed delivery must get 401. A fresh signed one must get 200. No Kit call and no token.
+
+```ruby
+RSpec.describe Canary::Checks::SignatureReplay do
+```
+
+The check under test.
+
+```ruby
+  let(:base_url) { "https://rails.example.test" }
+  let(:url) { "#{base_url}/webhooks/kit" }
+  let(:now) { Time.utc(2026, 12, 2, 3, 20, 0) }
+  let(:secret) { WebhookSigning::TEST_SECRET }
+  let(:env) { { "PUBLIC_BASE_URL" => base_url, "KIT_WEBHOOK_SECRET" => secret } }
+```
+
+Fixed values: the base URL, the full URL, the time, the test secret and an environment hash for the check.
+
+```ruby
+  let(:body) { kit_fixture("webhooks/subscriber_created").fetch("raw_body") }
+  let(:seen) { [] }
+```
+
+`body` is the raw body of the real captured delivery. `seen` collects the requests our stub gets.
+
+```ruby
+  around { |example| travel_to(now) { example.run } }
+```
+
+Every example runs with the clock frozen at `now`.
+
+```ruby
+  # Answers each probe with the next status of the list and records what it was sent.
+```
+
+A comment for `stub_server`.
+
+```ruby
+  def stub_server(statuses, codes: %w[bad_signature stale stale])
+    answers = statuses.each_with_index.map do |status, index|
+      payload = status == 200 ? { received: 1, duplicates: 0 } : { error: codes.fetch(index, "bad_signature") }
+      ->(request) { seen << request; { status: status, body: payload.to_json, headers: { "Content-Type" => "application/json" } } }
+    end
+    stub_request(:post, url).to_return(*answers)
+  end
+```
+
+`stub_server` answers each probe with the next status of the list. A 200 gets a small success body, any other status gets an error code (from `codes`). Each answer is a lambda, so it also saves the request it was sent.
+
+```ruby
+  def run(overrides = {}) = with_env(env.merge(overrides)) { described_class.new(timeout_s: 60).call }
+```
+
+`run` runs the check with the environment (and any overrides) set.
+
+```ruby
+  def header_parts(request)
+    match = Webhooks::Signature::HEADER.match(request.headers["X-Kit-Signature"])
+    { t: match[1].to_i, v1: match[2] }
+  end
+```
+
+`header_parts` reads the `t` and `v1` values out of the signature header with the real header pattern.
+
+```ruby
+  def signature_for(t) = OpenSSL::HMAC.hexdigest("SHA256", secret, "#{t}.#{body}")
+```
+
+`signature_for` computes the right signature for a time and the fixed body.
+
+```ruby
+  describe "the probes" do
+```
+
+A group for the probes.
+
+```ruby
+    it "sends forged, stale, replayed, fresh in that order, each built the way section 9 says" do
+      stub_server([ 401, 401, 401, 200 ])
+
+      run
+
+      expect(seen.size).to eq(4)
+      forged, stale, replayed, fresh = seen.map { |request| header_parts(request) }
+      # forged: a well-formed header whose v1 is wrong
+      expect(forged[:t]).to eq(now.to_i)
+      expect(forged[:v1]).not_to eq(signature_for(forged[:t]))
+      # stale: correct signature, 310 s old
+      expect(stale).to eq(t: now.to_i - 310, v1: signature_for(now.to_i - 310))
+      # replayed: correct signature, 600 s old
+      expect(replayed).to eq(t: now.to_i - 600, v1: signature_for(now.to_i - 600))
+      # fresh: correct signature, now
+      expect(fresh).to eq(t: now.to_i, v1: signature_for(now.to_i))
+    end
+```
+
+Example 1. Four requests are sent in order. The forged one has a well-formed header with a wrong signature. The stale one is correct but 310 seconds old, the replayed one 600 seconds old, and the fresh one is correct and current.
+
+```ruby
+    it "posts the fixture body byte for byte, as JSON, with the delivery id header, to PUBLIC_BASE_URL/webhooks/kit" do
+      stub_server([ 401, 401, 401, 200 ])
+
+      run
+
+      expect(seen.map(&:body).uniq).to eq([ body ])
+      expect(seen.map { |r| r.headers["Content-Type"] }.uniq).to eq([ "application/json" ])
+      expect(seen.map { |r| r.headers["X-Kit-Delivery"] }.uniq.first).to match(/\A[0-9]{1,12}\z/)
+      expect(seen.map { |r| r.headers["User-Agent"] }.uniq).to eq([ "Kit-Webhooks/2.0" ])
+    end
+```
+
+Example 2. Every probe posts the fixture body byte for byte as JSON, with a numeric delivery id header and the Kit user agent, to the base URL plus `/webhooks/kit`.
+
+```ruby
+    it "passes with 401, 401, 401, 200 and lists each status with the error code from the body" do
+      stub_server([ 401, 401, 401, 200 ], codes: %w[bad_signature stale stale])
+
+      result = run
+
+      expect(result.status).to eq("pass")
+      expect(result.evidence["probes"]).to eq(
+        [ { "name" => "forged", "status" => 401, "error" => "bad_signature" },
+          { "name" => "stale", "status" => 401, "error" => "stale" },
+          { "name" => "replayed", "status" => 401, "error" => "stale" },
+          { "name" => "fresh", "status" => 200, "error" => nil } ]
+      )
+    end
+```
+
+Example 3. With answers 401, 401, 401, 200 the result is a pass, and the evidence lists each probe with its status and error code.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "a wrong answer" do
+```
+
+A group for a wrong answer.
+
+```ruby
+    it "fails when the forged probe is accepted with 200, and lists all four statuses" do
+      stub_server([ 200, 401, 401, 200 ])
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence["probes"].map { |p| p["status"] }).to eq([ 200, 401, 401, 200 ])
+    end
+```
+
+Example 4. If the forged probe is accepted with 200 the run fails, and all four statuses are listed.
+
+```ruby
+    it "fails when the fresh probe is refused" do
+      stub_server([ 401, 401, 401, 401 ], codes: %w[bad_signature stale stale bad_signature])
+
+      expect(run.status).to eq("fail")
+    end
+```
+
+Example 5. If the fresh probe is refused the run fails.
+
+```ruby
+    it "keeps no body, only the status and the error code" do
+      stub_server([ 401, 401, 401, 200 ])
+
+      expect(run.evidence.to_json).not_to include("Canary2", "canary@example.com", secret)
+    end
+```
+
+Example 6. The evidence keeps no body, no email and no secret, only the statuses and the error codes.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "an error" do
+```
+
+A group for errors.
+
+```ruby
+    it "is error when a probe answers 5xx" do
+      stub_server([ 401, 401, 503 ])
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence["probes"][2]).to include("name" => "replayed", "status" => 503)
+    end
+```
+
+Example 7. A 5xx on a probe is an error, and the evidence names the probe.
+
+```ruby
+    it "is error when the connection is refused, and names the probe" do
+      stub_request(:post, url).to_raise(Errno::ECONNREFUSED)
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("error_class" => "Errno::ECONNREFUSED")
+      expect(result.evidence["probes"].first).to include("name" => "forged", "status" => nil)
+    end
+```
+
+Example 8. A refused connection is an error that names the class and the first probe.
+
+```ruby
+    it "is error on a timeout" do
+      stub_request(:post, url).to_raise(Net::ReadTimeout)
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence["error_class"]).to eq("Net::ReadTimeout")
+    end
+```
+
+Example 9. A timeout is an error with the class `Net::ReadTimeout`.
+
+```ruby
+    it "is error, and sends no request, when KIT_WEBHOOK_SECRET is unset or blank" do
+      [ nil, "", "   " ].each do |value|
+        result = run("KIT_WEBHOOK_SECRET" => value)
+
+        expect(result.status).to eq("error")
+        expect(result.evidence).to include("error_class" => "NotConfigured", "setting" => "KIT_WEBHOOK_SECRET")
+      end
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+Example 10. A missing, empty or blank webhook secret is an error that names the setting, and no request is sent.
+
+```ruby
+    it "is error when PUBLIC_BASE_URL is unset, and sends no request" do
+      result = run("PUBLIC_BASE_URL" => nil)
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("setting" => "PUBLIC_BASE_URL")
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+Example 11. A missing public base URL is an error that names the setting, and no request is sent.
+
+```ruby
+    it "stops starting probes when less than one probe's worst case is left of the time budget" do
+      ticks = { at: now }
+      slow = lambda do |_|
+        ticks[:at] += 55
+        nil
+      end
+      stub_server([ 401, 401, 401, 200 ])
+
+      result = with_env(env) { described_class.new(timeout_s: 60, clock: -> { ticks[:at] }, sleeper: slow).call }
+      # one probe ran and consumed no clock time here, so all four run: the clock only moves when we say so
+      expect(result.status).to eq("pass")
+
+      ticks[:at] = now + 55
+      seen.clear
+      stub_server([ 401, 401, 401, 200 ])
+      late = with_env(env) { described_class.new(timeout_s: 60, clock: -> { ticks[:at] += 20 }, sleeper: slow).call }
+
+      expect(late.status).to eq("error")
+      expect(late.evidence["probes"].map { |p| p["status"] }).to include(nil)
+    end
+```
+
+Example 12. The time budget. A fake clock and sleeper are given to the check. First the clock does not move, so all four probes run and the result is a pass. Then the clock jumps 20 seconds per reading, so the budget runs out: the result is an error and some probes have no status.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "the body" do
+```
+
+A group for the body.
+
+```ruby
+    it "is a byte-for-byte copy of the real captured delivery (the drift guard)" do
+      copy = Rails.root.join("config/canary/subscriber_created.raw.json").binread
+
+      expect(copy).to eq(body.b)
+    end
+```
+
+Example 13. The copy of the delivery under `config/canary/` equals the real captured body byte for byte. This is the drift guard for the copy.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  it "uses open and read timeouts of 2 s and 5 s, so four probes fit in 60 s" do
+    expect(described_class::OPEN_TIMEOUT).to eq(2)
+    expect(described_class::READ_TIMEOUT).to eq(5)
+  end
+```
+
+Example 14. The open timeout is 2 seconds and the read timeout 5, so four probes fit in 60 seconds.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/canary/checks/webhook_round_trip_spec.rb
+<!-- sha: fba0ce99c391 -->
+
+Tests for `WebhookRoundTrip` (AC-024 and AC-044): the happy path, no event, the endpoint states, the template settings, Kit errors (429, 503, timeouts, a 422 with no stored message, a shape error with its paths, a 401), and the unconnected default. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-024 (CON-days-since-003 section 1.1, sprint review resolution 8): the Kit webhook endpoint is active, and a
+# subscriber we create makes Kit send us subscriber.created. The check never keeps the email.
+```
+
+A comment (AC-024): the Kit webhook endpoint is active, and a subscriber we create makes Kit send us `subscriber.created`. The check never keeps the email.
+
+```ruby
+RSpec.describe Canary::Checks::WebhookRoundTrip do
+```
+
+The check under test.
+
+```ruby
+  let(:endpoint_url) { "https://api.kit.com/v4/webhook_endpoints" }
+  let(:create_url) { "https://api.kit.com/v4/subscribers" }
+  let(:created_id) { kit_body("subscribers_create").dig("subscriber", "id") }
+  let(:now) { Time.utc(2026, 12, 2, 3, 10, 0) }
+```
+
+The two Kit URLs, the id of the subscriber the real create fixture returns, and a fixed time.
+
+```ruby
+  # A clock the sleeper moves, so no example waits for real.
+  let(:ticks) { { at: now } }
+```
+
+A clock the sleeper moves, so no example waits for real.
+
+```ruby
+  let(:clock) { -> { ticks[:at] } }
+  let(:on_sleep) { ->(_seconds) { } }
+  let(:sleeper) { ->(seconds) { ticks[:at] += seconds; on_sleep.call(seconds) } }
+```
+
+The clock reads `ticks`, the sleeper adds the seconds to `ticks`, and `on_sleep` is a hook an example can fill in.
+
+```ruby
+  let(:check) { described_class.new(client: spec_client, clock: clock, sleeper: sleeper, timeout_s: 180) }
+```
+
+The check gets all three and a 180 second limit.
+
+```ruby
+  let(:env) { { "KIT_WEBHOOK_ENDPOINT_ID" => "6030", "CANARY_EMAIL_TEMPLATE" => "canary+{n}@example.com" } }
+```
+
+The environment: endpoint id 6030 and an email template with `{n}`.
+
+```ruby
+  def stub_endpoints(status: "active", id: 6030) = stub_request(:get, endpoint_url).to_return(status: 200, body: webhook_endpoints_body(status: status, id: id).to_json)
+```
+
+`stub_endpoints` answers the endpoint list with a realistic body.
+
+```ruby
+  def stub_create(status: 201, body: kit_body("subscribers_create")) = stub_request(:post, create_url).to_return(status: status, body: body.to_json)
+```
+
+`stub_create` answers the subscriber create.
+
+```ruby
+  def run = with_env(env) { check.call }
+```
+
+`run` runs the check with the environment set.
+
+```ruby
+  around { |example| travel_to(now) { example.run } }
+```
+
+Every example runs with the clock frozen at `now`.
+
+```ruby
+  describe "the happy path" do
+```
+
+A group for the happy path.
+
+```ruby
+    let(:on_sleep) do
+      calls = 0
+      lambda do |_seconds|
+        calls += 1
+        WebhookEvent.create!(kit_event_id: "evt-1", event_type: "subscriber.created", subscriber_id: created_id) if calls == 2
+      end
+    end
+```
+
+Here `on_sleep` counts the polls and, on the second one, saves the `subscriber.created` event for the new subscriber, as the webhook controller would.
+
+```ruby
+    it "passes when the event arrives on the second poll, and keeps ids and times but never the email" do
+      stub_endpoints
+      stub_create
+
+      result = run
+
+      expect(result.status).to eq("pass")
+      expect(result.evidence).to include("endpoint_id" => 6030, "endpoint_status" => "active", "subscriber_id" => created_id, "wait_seconds" => 4)
+      expect(result.evidence.to_json).not_to include("@")
+      expect(a_request(:post, create_url).with { |req| JSON.parse(req.body) == { "email_address" => "canary+#{now.to_i}@example.com", "first_name" => "Canary" } }).to have_been_made.once
+    end
+```
+
+Example 1. The check passes when the event arrives on the second poll. The evidence keeps ids and times (wait of 4 seconds) and never an email. The create request is the exact JSON with the numbered address and first name `Canary`.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "no event" do
+```
+
+A group for no event.
+
+```ruby
+    it "fails after 120 s on the stubbed clock, inside the manifest limit of 180 s" do
+      stub_endpoints
+      stub_create
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("failure" => "no_event", "wait_seconds" => 120, "subscriber_id" => created_id, "endpoint_status" => "active")
+      expect(2 * described_class::KIT_CALL_BUDGET_S + described_class::WAIT_SECONDS).to be <= 180
+    end
+```
+
+Example 2. With no event the check fails after 120 seconds on the fake clock (`no_event`). The time for two Kit calls plus the wait fits in the 180 second limit.
+
+```ruby
+    it "ignores an event of another type, another subscriber, or one that existed before the check started" do
+      stub_endpoints
+      stub_create
+      WebhookEvent.create!(kit_event_id: "old", event_type: "subscriber.created", subscriber_id: created_id, created_at: now - 1.minute)
+      WebhookEvent.create!(kit_event_id: "tag", event_type: "subscriber.tag_add", subscriber_id: created_id)
+      WebhookEvent.create!(kit_event_id: "other", event_type: "subscriber.created", subscriber_id: created_id + 1)
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("failure" => "no_event", "wait_seconds" => 120, "subscriber_id" => created_id)
+    end
+```
+
+Example 3. Events of another type, for another subscriber, or older than the check start are ignored: the result is still `no_event`.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "the endpoint" do
+```
+
+A group for the endpoint.
+
+```ruby
+    it "fails with the endpoint status when it is not active, and creates no subscriber" do
+      stub_endpoints(status: "disabled")
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("failure" => "endpoint_not_active", "endpoint_id" => 6030, "endpoint_status" => "disabled")
+      expect(a_request(:post, create_url)).not_to have_been_made
+    end
+```
+
+Example 4. An endpoint that is not active fails with its status, and no subscriber is created.
+
+```ruby
+    it "fails when endpoint 6030 is not listed, and creates no subscriber" do
+      stub_endpoints(id: 7777)
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("failure" => "endpoint_missing", "endpoint_id" => 6030)
+      expect(a_request(:post, create_url)).not_to have_been_made
+    end
+```
+
+Example 5. An endpoint 6030 that is not in the list fails with `endpoint_missing`, and no subscriber is created.
+
+```ruby
+    it "is an error, naming the setting, when KIT_WEBHOOK_ENDPOINT_ID is unset, and calls Kit not at all" do
+      result = with_env(env.merge("KIT_WEBHOOK_ENDPOINT_ID" => nil)) { check.call }
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("error_class" => "NotConfigured", "setting" => "KIT_WEBHOOK_ENDPOINT_ID")
+      expect(a_request(:any, /api\.kit\.com/)).not_to have_been_made
+    end
+```
+
+Example 6. With no endpoint id set the result is an error that names the setting, and Kit is not called.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "the template (development leaves it unset)" do
+```
+
+A group for the template (development leaves it unset).
+
+```ruby
+    it "is an error 'not configured here' and creates nothing when CANARY_EMAIL_TEMPLATE is unset, after the endpoint read" do
+      stub_endpoints
+
+      result = with_env(env.merge("CANARY_EMAIL_TEMPLATE" => nil)) { check.call }
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("error_class" => "NotConfigured", "setting" => "CANARY_EMAIL_TEMPLATE", "reason" => "not configured here", "endpoint_status" => "active")
+      expect(a_request(:get, endpoint_url)).to have_been_made.once
+      expect(a_request(:post, create_url)).not_to have_been_made
+    end
+```
+
+Example 7. With no template the result is an error 'not configured here' that names the setting. The endpoint is read once and nothing is created.
+
+```ruby
+    it "is an error, and sends no request, when the template has no {n}" do
+      stub_endpoints
+
+      result = with_env(env.merge("CANARY_EMAIL_TEMPLATE" => "canary@example.com")) { check.call }
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("setting" => "CANARY_EMAIL_TEMPLATE")
+      expect(a_request(:post, create_url)).not_to have_been_made
+    end
+```
+
+Example 8. A template with no `{n}` is an error, and no request is sent.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "Kit errors (AC-044)" do
+```
+
+A group for Kit errors (AC-044).
+
+```ruby
+    [ [ 429, "rate_limited" ], [ 503, "unavailable" ] ].each do |status, reason|
+```
+
+A loop over two cases, 429 and 503, each with its reason code.
+
+```ruby
+      it "makes #{status} on the endpoint list an error" do
+        stub_request(:get, endpoint_url).to_return(status: status, body: "")
+
+        result = run
+
+        expect(result.status).to eq("error")
+        expect(result.evidence).to include("http_status" => status, "reason" => reason)
+        expect(a_request(:post, create_url)).not_to have_been_made
+      end
+```
+
+Example 9 (twice). That status on the endpoint list is an error with the status and the reason, and no subscriber is created.
+
+```ruby
+      it "makes #{status} on the subscriber create an error" do
+        stub_endpoints
+        stub_request(:post, create_url).to_return(status: status, body: "")
+
+        result = run
+
+        expect(result.status).to eq("error")
+        expect(result.evidence).to include("http_status" => status, "reason" => reason)
+      end
+```
+
+Example 10 (twice). That status on the subscriber create is an error with the status and the reason.
+
+```ruby
+    end
+```
+
+`end` closes the loop.
+
+```ruby
+    it "makes a timeout on the endpoint list an error" do
+      stub_request(:get, endpoint_url).to_raise(Faraday::TimeoutError)
+
+      expect(run.evidence).to include("reason" => "timeout", "error_class" => "Kit::Unavailable")
+    end
+```
+
+Example 11. A timeout on the endpoint list is an error with reason `timeout`.
+
+```ruby
+    it "makes a timeout on the create an error" do
+      stub_endpoints
+      stub_request(:post, create_url).to_raise(Faraday::TimeoutError)
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("reason" => "timeout")
+    end
+```
+
+Example 12. A timeout on the create is an error with reason `timeout`.
+
+```ruby
+    it "makes a 422 from the create a fail with a fixed reason code, and keeps neither Kit's message nor a token" do
+      stub_endpoints
+      stub_request(:post, create_url).to_return(status: 422, body: { errors: [ "Email address is invalid" ] }.to_json)
+
+      result = run
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("failure" => "rejected", "http_status" => 422)
+      expect(result.evidence.keys).not_to include("message")
+      expect(result.evidence.to_json).not_to include("Email address is invalid")
+      expect(result.evidence.to_json).not_to include(CanaryHelpers::TOKEN)
+    end
+```
+
+Example 13. A 422 on the create is a `fail` with the fixed reason `rejected` and the status. There is no `message` key, and neither Kit's text nor the token is in the evidence.
+
+```ruby
+    it "names the failing JSON paths when the endpoint list is not the shape we recorded" do
+      body = webhook_endpoints_body
+      body["webhook_endpoints"].first.delete("url")
+      body["webhook_endpoints"].first.delete("events")
+      stub_request(:get, endpoint_url).to_return(status: 200, body: body.to_json)
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("reason" => "shape_drift", "error_class" => "Kit::ShapeDrift")
+      expect(result.evidence["paths"]).to include("/webhook_endpoints/0/url", "/webhook_endpoints/0/events")
+      expect(a_request(:post, create_url)).not_to have_been_made
+    end
+```
+
+Example 14. When the endpoint list lacks `url` and `events`, the result is an error with reason `shape_drift`, and the evidence lists the failing paths (`/webhook_endpoints/0/url` and `/webhook_endpoints/0/events`). Nothing is created.
+
+```ruby
+    it "makes a 401 an error for this check (token_health owns the auth signal)" do
+      stub_request(:get, endpoint_url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+
+      result = run
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("reason" => "unauthorized")
+    end
+```
+
+Example 15. A 401 is an error for this check, with reason `unauthorized`.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "no Kit connection yet (Part A)" do
+```
+
+A group for the state before Kit is connected.
+
+```ruby
+    it "records an error that says not connected, because the default client is the KitAccess seam" do
+      result = with_env(env) { described_class.new(clock: clock, sleeper: sleeper, timeout_s: 180).call }
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("error_class" => "Kit::NotConnected", "reason" => "not_connected")
+    end
+```
+
+Example 16. With the default client (the seam from `KitAccess`) the check records an error that says not connected.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+**Slice 5 additions.** A board group was added for the last clause of AC-024: the board shows the failing check.
+
+```ruby
+  # AC-024's last clause: "the board SHALL show the check as failing". Run through RunCheckJob, so the CheckRun and
+  # the incident are the real rows, then read the public page and the public JSON.
+  describe "on the public board", type: :request do
+    it "shows the webhook_round_trip row as fail on the page and in the JSON, with one open incident and both signs investigating" do
+      allow(Canary::KitAccess).to receive(:client).and_return(spec_client)
+      stub_endpoints(status: "disabled")
+
+      with_env(env) { RunCheckJob.perform_now("webhook_round_trip") }
+      get "/"
+      row = board_page.at_css('li.check[data-check-id="webhook_round_trip"]')
+      page_signs = board_page.css("section.sign .sign-state").map { |node| node.text.strip }
+      get "/incidents.json"
+      json = board_json
+
+      expect(row.at_css(".check-status").text.strip).to eq("fail")
+      expect(page_signs).to eq(%w[investigating investigating])
+      expect(json.fetch("checks").find { |c| c["id"] == "webhook_round_trip" }).to include("status" => "fail")
+      expect(json.fetch("incidents").map { |i| [ i["check_id"], i["state"] ] }).to eq([ %w[webhook_round_trip open] ])
+      expect(json.fetch("signs").values.map { |s| s["state"] }).to eq(%w[investigating investigating])
+    end
+  end
+```
+
+The two comment lines say what it does: run the check through `RunCheckJob`, so the `CheckRun` and the incident are the real rows, then read the public page and JSON. `describe "on the public board", type: :request do` opens a nested group. The `type: :request` tag gives this group the request-spec helpers (`get`, `response`), even though the file is a check spec. `allow(Canary::KitAccess).to receive(:client).and_return(spec_client)` swaps the one place checks get a Kit client for the spec's fake client. `stub_endpoints(status: "disabled")` makes Kit's fake answer say the webhook endpoint is disabled, so the round trip fails. `with_env(env) { RunCheckJob.perform_now("webhook_round_trip") }` runs the job right now (`perform_now`, not queued) with the check's settings in the environment for the block. Next, `get "/"` reads the page, and `board_page` (a helper) parses the last response into a document. `at_css('li.check[data-check-id="webhook_round_trip"]')` finds that check's row, and the `css(...).map` line collects the two sign states. `get "/incidents.json"` and `board_json` read the JSON. The five `expect` lines: the row says `fail`, both signs say `investigating` (an open incident with no cause touches both), the JSON check row has status `fail`, the JSON incident list is exactly one open incident for this check, and the JSON sign states agree with the page.
+
+### src/spec/canary/incident_recorder_spec.rb
+<!-- sha: 3694f879bfec -->
+
+Tests for `Canary::IncidentRecorder` (AC-050): each row of the lifecycle table, the race, older runs, the transaction mode, and a property test of 200 generated histories against a small reference model. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-days-since-003 section 2.1 and I-05 (AS QA-06): one incident per failure, closed by recovery, never
+# reopened. The plain examples follow the lifecycle table row by row; the property example checks the same rules
+# on generated histories against a small reference model that shares no code with the recorder.
+```
+
+A comment: one incident per failure, closed by recovery, never reopened. The plain examples follow the lifecycle table row by row. The property example checks the same rules on generated histories against a small reference model that shares no code with the recorder.
+
+```ruby
+RSpec.describe Canary::IncidentRecorder do
+```
+
+The module under test.
+
+```ruby
+  let(:t0) { Time.utc(2026, 12, 2, 3, 0, 4) }
+  let(:drift_evidence) { { "endpoints" => [ { "id" => "kit.account.get", "result" => "drift", "http_status" => 200, "paths" => [ "/account/plan/on_trial" ] } ] } }
+```
+
+`t0` is a fixed start time, and `drift_evidence` is evidence of one drifted endpoint.
+
+```ruby
+  def run!(status, at, check_id: "contract_drift", evidence: nil)
+    evidence ||= { "marker" => "run-at-#{at.to_i}" }
+    CheckRun.create!(check_id: check_id, status: status, evidence: evidence, duration_ms: 5, ran_at: at)
+  end
+```
+
+`run!` saves a `CheckRun` with a status, a time and (by default) evidence that names the time.
+
+```ruby
+  def record(status, at, **opts) = described_class.record(run!(status, at, **opts))
+```
+
+`record` saves a run and hands it to the recorder. `**opts` passes extra keywords through.
+
+```ruby
+  describe "the section 2.1 rows" do
+```
+
+A group for the rows of the table in CON-003 section 2.1.
+
+```ruby
+    it "opens an incident on the first failure: cause null, evidence and note from that run" do
+      run = run!("fail", t0, evidence: drift_evidence)
+
+      described_class.record(run)
+
+      incident = Incident.sole
+      expect(incident).to have_attributes(check_id: "contract_drift", cause: nil, closed_at: nil, opened_at: t0, last_failed_at: t0, found_while_building: false)
+      expect(incident.evidence).to eq(drift_evidence)
+      expect(incident.note).to eq(Canary::NoteTemplates.note(run))
+      expect(incident.title).to eq(Canary::NoteTemplates.title(run))
+    end
+```
+
+Example 1. The first failure opens an incident: cause empty, open, opened and last failed at the run time, not found while building, the evidence copied from the run, and the note and title equal to what `NoteTemplates` builds.
+
+```ruby
+    it "opens an incident for status error just like for fail" do
+      record("error", t0, evidence: { "error_class" => "Kit::Unavailable" })
+
+      expect(Incident.sole).to have_attributes(cause: nil, closed_at: nil)
+      expect(Incident.sole.note).to include("the check could not run: Kit::Unavailable")
+```
+
+Example 2. A status `error` opens an incident just like `fail`, and the note says the check could not run.
+
+```ruby
+    end
+
+    it "keeps one row on a repeat failure and updates last_failed_at, not the evidence" do
+      record("fail", t0, evidence: { "marker" => "first" })
+      record("fail", t0 + 1.day, evidence: { "marker" => "second" })
+
+      incident = Incident.sole
+      expect(incident.last_failed_at).to eq(t0 + 1.day)
+      expect(incident.opened_at).to eq(t0)
+      expect(incident.evidence).to eq("marker" => "first")
+    end
+```
+
+Example 3. A repeat failure keeps one row and moves `last_failed_at`, but keeps the first evidence.
+
+```ruby
+    it "closes an open incident with a null cause as pending, at the passing run's time, with the derived ttf" do
+      record("fail", t0)
+      record("pass", t0 + 90.minutes)
+
+      incident = Incident.sole
+      expect(incident).to have_attributes(cause: "pending", closed_at: t0 + 90.minutes, state: "closed", ttf_minutes: 90)
+    end
+```
+
+Example 4. A pass closes an open incident at the passing run's time. An empty cause becomes `pending`, the state is `closed` and the time to fix is 90 minutes.
+
+```ruby
+    it "closes an open incident that already has a cause and keeps the cause" do
+      record("fail", t0)
+      Incident.sole.update!(cause: "kit", classified_at: t0 + 1.minute)
+      record("pass", t0 + 1.hour)
+
+      expect(Incident.sole).to have_attributes(cause: "kit", closed_at: t0 + 1.hour)
+    end
+```
+
+Example 5. An incident that already has a cause (the owner classified it) keeps it when it is closed.
+
+```ruby
+    it "opens a new row for a failure after a close and leaves the closed row unchanged" do
+      record("fail", t0)
+      record("pass", t0 + 1.hour)
+      closed = Incident.sole.attributes
+
+      record("fail", t0 + 1.day)
+
+      expect(Incident.count).to eq(2)
+      expect(Incident.find(closed["id"]).attributes).to eq(closed)
+      expect(Incident.open_now.sole).to have_attributes(opened_at: t0 + 1.day, cause: nil)
+    end
+```
+
+Example 6. After a close, a new failure opens a new row and the closed row is not changed.
+
+```ruby
+    it "does nothing for a pass when no incident is open" do
+      expect { record("pass", t0) }.not_to change(Incident, :count)
+    end
+```
+
+Example 7. A pass with nothing open changes nothing.
+
+```ruby
+    it "only touches the incident of its own check id" do
+      record("fail", t0, check_id: "contract_drift")
+      record("pass", t0 + 1.hour, check_id: "rate_budget")
+
+      expect(Incident.sole).to have_attributes(check_id: "contract_drift", closed_at: nil)
+    end
+```
+
+Example 8. A run only touches the incident of its own check id.
+
+```ruby
+    it "returns what it did, for the rake task and the job to print" do
+      expect(record("fail", t0)).to have_attributes(action: :opened, incident: Incident.sole)
+      expect(record("fail", t0 + 1.hour)).to have_attributes(action: :kept)
+      expect(record("pass", t0 + 2.hours)).to have_attributes(action: :closed)
+      expect(record("pass", t0 + 3.hours)).to have_attributes(action: :none, incident: nil)
+    end
+```
+
+Example 9. The recorder returns what it did (`opened`, `kept`, `closed`, `none`), which the job and the rake task print.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  it "opens exactly one incident for three failures in a row: fail, error, fail (I-05)" do
+    record("fail", t0)
+    record("error", t0 + 1.day, evidence: { "error_class" => "X" })
+    record("fail", t0 + 2.days)
+
+    expect(Incident.count).to eq(1)
+    expect(Incident.sole.last_failed_at).to eq(t0 + 2.days)
+  end
+```
+
+Example 10 (I-05). Fail, error, fail in a row make exactly one incident.
+
+```ruby
+  it "does not reopen or touch a closed incident, ever, when a later run fails" do
+    record("fail", t0)
+    record("pass", t0 + 1.hour)
+    before = Incident.sole.attributes
+
+    record("error", t0 + 2.hours, evidence: { "error_class" => "X" })
+
+    expect(Incident.find(before["id"]).attributes).to eq(before)
+  end
+```
+
+Example 11. A closed incident is never reopened or touched by a later failure.
+
+```ruby
+  it "survives the race: another writer opened the incident between our lookup and our insert" do
+    record("fail", t0)
+    first = Incident.sole
+    open_scope = Incident.open_now
+    calls = 0
+    allow(Incident).to receive(:open_now) do
+      calls += 1
+      calls == 1 ? Incident.none : open_scope
+    end
+
+    result = nil
+    expect { result = record("fail", t0 + 1.hour) }.not_to raise_error
+
+    expect(Incident.count).to eq(1)
+    expect(Incident.sole).to have_attributes(id: first.id, last_failed_at: t0 + 1.hour)
+    expect(result.action).to eq(:kept)
+  end
+```
+
+Example 12. The race. The first lookup is made to answer "nothing open" (`Incident.none`) although one is open, as if another writer had opened it just after our look. The insert is refused by the database index, and the recorder falls back to keeping the open one. No error, one row, `last_failed_at` moved.
+
+```ruby
+  describe "a run that is older than the incident" do
+```
+
+A group for runs that are older than the incident.
+
+```ruby
+    it "does not close an open incident when the passing run is older than its last failure" do
+      record("fail", t0 + 1.hour)
+
+      result = record("pass", t0)
+
+      expect(result.action).to eq(:none)
+      expect(Incident.sole).to have_attributes(closed_at: nil, cause: nil, last_failed_at: t0 + 1.hour)
+      expect(Incident.sole.ttf_minutes).to be_nil
+    end
+```
+
+Example 13. A passing run older than the last failure does not close the incident: the result is `none`, it stays open, and there is no time to fix.
+
+```ruby
+    it "never moves last_failed_at backwards on an older failing run" do
+      record("fail", t0)
+      record("fail", t0 + 2.hours)
+
+      result = record("error", t0 + 1.hour)
+
+      expect(result.action).to eq(:none)
+      expect(Incident.sole.last_failed_at).to eq(t0 + 2.hours)
+    end
+```
+
+Example 14. An older failing run does not move `last_failed_at` backwards.
+
+```ruby
+    it "accepts a run at exactly the same time as the last failure" do
+      record("fail", t0)
+
+      expect(record("fail", t0).action).to eq(:kept)
+      expect(record("pass", t0).action).to eq(:closed)
+      expect(Incident.sole.ttf_minutes).to eq(0)
+    end
+```
+
+Example 15. A run at exactly the same time as the last failure is accepted (it is not earlier).
+
+```ruby
+    it "never gives a negative time to fix" do
+      record("fail", t0 + 3.hours)
+      record("pass", t0 + 1.hour)
+      record("pass", t0 + 4.hours)
+
+      expect(Incident.sole.ttf_minutes).to eq(60)
+    end
+```
+
+Example 16. A late pass is ignored, a later pass closes it, and the time to fix is 60 minutes, never negative.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  # The "is one open?" lookup and the insert run inside one transaction, and SQLite takes the write lock when a
+  # transaction begins, so two writers cannot interleave there. The RecordNotUnique fallback below is the guard
+  # behind that guard.
+```
+
+A comment: the lookup and the insert are in one transaction, and SQLite takes the write lock when a transaction begins, so two writers cannot interleave. The fallback above is the guard behind that guard.
+
+```ruby
+  it "starts every write transaction with the write lock (default_transaction_mode: immediate)" do
+    expect(ActiveRecord::Base.connection_db_config.configuration_hash[:default_transaction_mode].to_s).to eq("immediate")
+  end
+```
+
+Example 17. The database config says `default_transaction_mode: immediate`, so the comment above is true. (Rails 8 does this by default. It is written in `database.yml` so it stays.)
+
+```ruby
+  it "does not name the agent notifier at all (Slice 6 adds it)" do
+    source = Rails.root.join("app/services/canary/incident_recorder.rb").read
+
+    expect(source).not_to include("Agent::")
+  end
+```
+
+Example 18. The recorder's source text does not name `Agent::`: the notifier is Slice 6.
+
+```ruby
+  # AC-050. A reference model: for each check id it keeps a list of incident hashes and applies the section 2.1
+  # rules in the plainest way. After every step the database must equal the model.
+```
+
+A comment (AC-050): the reference model keeps a list of incidents per check and applies the rules in the plainest way. At the end of each history the database must equal the model.
+
+```ruby
+  describe "property: generated histories", :property do
+```
+
+A nested group tagged `:property`, so a run can select or skip property tests by tag.
+
+```ruby
+    def model_apply(model, step, at, ref_evidence)
+      list = model[step[:check_id]] ||= []
+      open_one = list.find { |i| i[:closed_at].nil? }
+      case step[:op]
+      when :fail, :error
+        if open_one
+          open_one[:last_failed_at] = at
+        else
+          list << { opened_at: at, closed_at: nil, cause: nil, last_failed_at: at, evidence: ref_evidence }
+        end
+      when :pass
+        if open_one
+          open_one[:closed_at] = at
+          open_one[:cause] ||= "pending"
+        end
+      end
+    end
+```
+
+`model_apply` is the reference model. A failure or error either moves `last_failed_at` of the open incident or adds a new one. A pass closes the open one and sets the cause to `pending` if it was empty. It uses plain hashes and no code from the recorder.
+
+```ruby
+    # Picks an existing incident from the model by the step's pick number and sets its cause.
+    def classify(model, step, at)
+      all = model.flat_map { |check_id, list| list.map { |incident| [ check_id, incident ] } }
+      return nil if all.empty?
+
+      check_id, incident = all[(step[:pick] * all.size).floor]
+      incident[:cause] = step[:cause]
+      incident[:classified_at] = at
+      [ check_id, incident ]
+    end
+```
+
+`classify` picks an existing incident by the step's `pick` number and gives it a cause, in the model.
+
+```ruby
+    it "keeps every section 2.1 rule over 200 generated histories" do
+```
+
+The property example. 200 histories (the brief wants 200 or more), each from a generator seeded with `Random.new(1)`, so the same histories run every time.
+
+```ruby
+      rng = Random.new(1)
+
+      200.times do |case_number|
+        Incident.delete_all
+        CheckRun.delete_all
+        model = {}
+        now = Time.utc(2026, 12, 1)
+        steps = IncidentHistories.generate(rng, max_steps: 24)
+```
+
+Each history starts with empty tables and a fresh model, and a fixed start time. `max_steps: 24` keeps a history short enough that all 200 run in about 40 seconds.
+
+```ruby
+        steps.each_with_index do |step, index|
+          now += step[:minutes].minutes
+          travel_to(now)
+```
+
+Each step moves the clock forward by the step's minutes and freezes it there (`travel_to`).
+
+```ruby
+          if step[:op] == :classify
+            check_id, target = classify(model, step, now)
+            Incident.find_by!(check_id: check_id, opened_at: target[:opened_at]).update!(cause: step[:cause], classified_at: now) if target
+          else
+            evidence = { "marker" => "case-#{case_number}-step-#{index}" }
+            model_apply(model, step, now, evidence)
+            described_class.record(CheckRun.create!(check_id: step[:check_id], status: step[:op].to_s, evidence: evidence, ran_at: now))
+          end
+```
+
+A classify step sets the cause on the real row and in the model. Any other step saves a `CheckRun` and calls the recorder, and applies the same step to the model.
+
+```ruby
+        end
+```
+
+`end` closes the step loop.
+
+```ruby
+        # One comparison pass per history: the writes above are the cost, so the reads happen once, here.
+        # At most one open incident per check id, asked straight from the database.
+        open_counts = Incident.open_now.group(:check_id).count
+        expect(open_counts.values.max.to_i).to be <= 1, "case #{case_number}"
+```
+
+At the end of the history, one query asks for open incidents per check. No check may have more than one.
+
+```ruby
+        # The database equals the model, per check id. The model sets opened_at and closed_at once and never
+        # reopens, so equality at the end also proves a closed row never changed and was never reopened.
+        rows_by_check = Incident.order(:opened_at, :id).to_a.group_by(&:check_id)
+        expect(rows_by_check.keys.sort).to eq(model.select { |_, list| list.any? }.keys.sort), "case #{case_number}"
+        model.each do |check_id, list|
+          rows = rows_by_check.fetch(check_id, [])
+          expect(rows.size).to eq(list.size), "case #{case_number}: incident count for #{check_id}"
+          rows.zip(list).each do |row, expected|
+            actual = [ row.opened_at, row.closed_at, row.cause, row.last_failed_at, row.evidence ]
+            wanted = [ expected[:opened_at], expected[:closed_at], expected[:cause], expected[:last_failed_at], expected[:evidence] ]
+            expect(actual).to eq(wanted), "case #{case_number}: #{check_id} (opened_at, closed_at, cause, last_failed_at, evidence)"
+          end
+        end
+```
+
+Then one query loads all rows. The set of check ids must equal the model's, each check must have the same number of rows, and every row must match the model on opened time, closed time, cause, last failed time and evidence. The model sets the opened and closed times once and never reopens, so this one comparison also proves that a closed row never changed. Reading once per history, not after every step, is what keeps the run fast.
+
+```ruby
+      end
+    end
+  end
+end
+```
+
+The `end`s close the loop, the example, the group and the describe block.
+
+### src/spec/canary/manifest_spec.rb
+<!-- sha: 44bf7640e2af -->
+
+Tests for `Canary::Manifest` (AC-042): the shipped manifest equals the CON-003 sample, every kind of bad manifest is refused with a message that names the check or endpoint, every scheduled check is a Solid Queue task, a boot refusal keeps the last good manifest, and the time budgets add up. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+require "tmpdir"
+require "fileutils"
+```
+
+Three `require` lines. `tmpdir` and `fileutils` give the examples a throwaway folder.
+
+```ruby
+# AC-042 (AS QA-09, CON-days-since-003 I-02 and I-03): a broken manifest stops the app and says why, and with a
+# valid manifest every scheduled check is a Solid Queue recurring task.
+```
+
+A comment: a broken manifest stops the app and says why, and with a good one every scheduled check is a recurring task.
+
+```ruby
+RSpec.describe Canary::Manifest do
+```
+
+The class under test.
+
+```ruby
+  let(:shipped_path) { Rails.root.join("config/app_manifest.yml") }
+  let(:shipped) { YAML.safe_load_file(shipped_path) }
+  let(:six_ids) { %w[contract_drift webhook_round_trip signature_replay token_health milestone_correctness rate_budget] }
+```
+
+Three `let` values: the path of the shipped manifest, its parsed content and the six expected ids.
+
+```ruby
+  # The manifest the build ships, as written in CON-days-since-003 section 5 (copied here so the spec does not
+  # reach outside src/). Only launch_date may differ: SPEC section 5.3 sets it to the first deploy date.
+```
+
+A comment: the sample from the contract is copied here so the spec does not reach outside `src/`. Only `launch_date` may differ, since SPEC section 5.3 sets it to the first deploy date.
+
+```ruby
+  let(:con003_sample) do
+    {
+      "version" => 1,
+      "app" => { "name" => "Milestone Confetti", "milestone_tag" => "milestone-reader" },
+      "endpoints" => %w[kit.account.get kit.subscribers.list kit.subscribers.list_total kit.tags.list kit.webhook_endpoints.list],
+      "events" => [ "subscriber.created" ],
+      "milestones" => [ 100, 1000, 1337 ],
+      "checks" => [
+        { "id" => "contract_drift", "class" => "Canary::Checks::ContractDrift", "priority" => "must", "triggers" => [ "schedule" ], "schedule" => "every day at 3am", "timeout_s" => 60 },
+        { "id" => "webhook_round_trip", "class" => "Canary::Checks::WebhookRoundTrip", "priority" => "must", "triggers" => [ "schedule" ], "schedule" => "every day at 3:10am", "timeout_s" => 180 },
+        { "id" => "signature_replay", "class" => "Canary::Checks::SignatureReplay", "priority" => "must", "triggers" => [ "schedule" ], "schedule" => "every day at 3:20am", "timeout_s" => 60 },
+        { "id" => "token_health", "class" => "Canary::Checks::TokenHealth", "priority" => "must", "triggers" => [ "schedule" ], "schedule" => "every hour", "timeout_s" => 60 },
+        { "id" => "milestone_correctness", "class" => "Canary::Checks::MilestoneCorrectness", "priority" => "must", "triggers" => [ "schedule", "event" ], "schedule" => "every day at 3:30am", "timeout_s" => 60 },
+        { "id" => "rate_budget", "class" => "Canary::Checks::RateBudget", "priority" => "should", "triggers" => [ "schedule" ], "schedule" => "every hour at minute 40", "timeout_s" => 30 }
+      ]
+    }
+  end
+```
+
+`con003_sample` is that sample as a Ruby hash: the app, the five endpoints, the event, the milestones and the six checks.
+
+```ruby
+  # Writes a variant of the shipped manifest to a temp file and loads it. The block edits a deep copy.
+```
+
+A comment for `load_variant`.
+
+```ruby
+  def load_variant(contracts_dir: nil)
+    data = shipped.deep_dup
+    yield data
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "app_manifest.yml")
+      File.write(path, data.to_yaml)
+      options = contracts_dir ? { contracts_dir: contracts_dir } : {}
+      described_class.load(path, **options)
+    end
+  end
+```
+
+`load_variant` copies the shipped data (`deep_dup`), lets the example change the copy (`yield data`), writes it to a temp file with `to_yaml` and loads that file. A bad variant raises `Invalid`; a good one returns a manifest. `Dir.mktmpdir` removes the folder afterwards.
+
+```ruby
+  def check_entry(data, id) = data["checks"].find { |c| c["id"] == id }
+```
+
+`check_entry` finds one check hash by id.
+
+```ruby
+  describe "the shipped manifest" do
+```
+
+A group for the shipped file.
+
+```ruby
+    it "loads, validates and has exactly the six section 1.1 ids" do
+      manifest = described_class.load(shipped_path)
+
+      expect(manifest.checks.map(&:id)).to eq(six_ids)
+      expect(manifest.checks.map(&:priority)).to eq(%w[must must must must must should])
+    end
+```
+
+Example 1. The shipped manifest loads, has exactly the six ids in order, and the right priorities (five `must`, one `should`).
+
+```ruby
+    it "equals the CON-003 section 5 sample, except that launch_date is the first deploy date" do
+      data = shipped.deep_dup
+      launch = data["app"].delete("launch_date")
+
+      expect(data).to eq(con003_sample)
+      expect(launch).to match(/\A20\d\d-\d\d-\d\d\z/)
+      expect(Date.iso8601(launch)).to be >= Date.new(2026, 11, 30)
+    end
+```
+
+Example 2. The shipped data, minus `launch_date`, equals the contract sample. The launch date must look like a date and be on or after 2026-11-30.
+
+```ruby
+    it "answers the readers the other slices use" do
+      manifest = described_class.load(shipped_path)
+
+      expect(manifest.app["name"]).to eq("Milestone Confetti")
+      expect(manifest.milestone_tag).to eq("milestone-reader")
+      expect(manifest.milestones).to eq([ 100, 1000, 1337 ])
+      expect(manifest.events).to eq([ "subscriber.created" ])
+      expect(manifest.launch_date).to be_a(Date)
+      expect(manifest.check("rate_budget").timeout_s).to eq(30)
+      expect(manifest.event_triggered_ids).to eq([ "milestone_correctness" ])
+      expect(manifest.get_endpoint_ids).to eq(manifest.endpoints)
+      expect { manifest.check("nope") }.to raise_error(KeyError, /nope/)
+    end
+```
+
+Example 3. The readers other slices use give the right answers: app name, tag, milestones, events, a real `Date`, a check's time limit, the event-triggered ids, the GET endpoints, and a `KeyError` for an unknown check.
+
+```ruby
+    it "is the manifest the running app loaded at boot" do
+      expect(described_class.current.checks.map(&:id)).to eq(six_ids)
+      expect(described_class.checks.map(&:id)).to eq(six_ids)
+    end
+```
+
+Example 4. The manifest the running app loaded at boot has the six ids.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "refusals name the check id or the endpoint" do
+```
+
+A group where every refusal must name the check id or the endpoint.
+
+```ruby
+    it "refuses an unknown check id" do
+      expect { load_variant { |d| check_entry(d, "rate_budget")["id"] = "delivery_reconciliation" } }
+        .to raise_error(described_class::Invalid, /delivery_reconciliation/)
+    end
+```
+
+Example 5. An unknown id (`delivery_reconciliation`) is refused. `expect { ... }.to raise_error(Class, /regex/)` checks both the class and the message.
+
+```ruby
+    it "refuses a scheduled check with no schedule" do
+      expect { load_variant { |d| check_entry(d, "token_health").delete("schedule") } }
+        .to raise_error(described_class::Invalid, /check token_health/)
+    end
+```
+
+Example 6. A scheduled check with no schedule is refused, naming the check.
+
+```ruby
+    it "refuses a class outside Canary::Checks, such as Kernel" do
+      expect { load_variant { |d| check_entry(d, "token_health")["class"] = "Kernel" } }
+        .to raise_error(described_class::Invalid, /check token_health/)
+    end
+```
+
+Example 7. A class outside `Canary::Checks`, such as `Kernel`, is refused.
+
+```ruby
+    it "refuses an endpoint written as a URL" do
+      expect { load_variant { |d| d["endpoints"][0] = "https://api.kit.com/v4/account" } }
+        .to raise_error(described_class::Invalid, %r{endpoint https://api\.kit\.com/v4/account})
+    end
+```
+
+Example 8. An endpoint written as a URL is refused: endpoints are ids from `endpoints.json`.
+
+```ruby
+    it "refuses a class that does not exist" do
+      expect { load_variant { |d| check_entry(d, "contract_drift")["class"] = "Canary::Checks::DoesNotExist" } }
+        .to raise_error(described_class::Invalid, /check contract_drift: class Canary::Checks::DoesNotExist does not exist/)
+    end
+```
+
+Example 9. A class that does not exist is refused.
+
+```ruby
+    it "refuses a class that exists but is not a Canary::Checks::Base" do
+      expect { load_variant { |d| check_entry(d, "contract_drift")["class"] = "Canary::Manifest" } }
+        .to raise_error(described_class::Invalid, /check contract_drift: class Canary::Manifest is not a Canary::Checks::Base/)
+    end
+```
+
+Example 10. A class that exists but is not a check (`Canary::Manifest`) is refused.
+
+```ruby
+    it "refuses a class that does not match its id" do
+      expect { load_variant { |d| check_entry(d, "contract_drift")["class"] = "Canary::Checks::RateBudget" } }
+        .to raise_error(described_class::Invalid, /check contract_drift: class must be Canary::Checks::ContractDrift/)
+    end
+```
+
+Example 11. A class that does not match its id is refused: `contract_drift` must be `Canary::Checks::ContractDrift`.
+
+```ruby
+    it "refuses an endpoint id that is not in endpoints.json" do
+      expect { load_variant { |d| d["endpoints"] << "kit.broadcasts.list" } }
+        .to raise_error(described_class::Invalid, /endpoint kit\.broadcasts\.list: not in endpoints\.json/)
+    end
+```
+
+Example 12. An endpoint id not in `endpoints.json` is refused.
+
+```ruby
+    it "refuses an endpoint whose schema file is missing" do
+      Dir.mktmpdir do |dir|
+        FileUtils.cp_r(Rails.root.join("config/contracts").to_s + "/.", dir)
+        File.delete(File.join(dir, "account_get.schema.json"))
+
+        expect { load_variant(contracts_dir: Pathname.new(dir)) { |_d| } }
+          .to raise_error(described_class::Invalid, /endpoint kit\.account\.get: schema file account_get\.schema\.json is missing/)
+      end
+    end
+```
+
+Example 13. An endpoint whose schema file is missing is refused. The example copies the contracts folder to a temp folder and deletes one file there, never in the real folder.
+
+```ruby
+    it "refuses missing, duplicated, extra and renamed check ids (exactly the six)" do
+      expect { load_variant { |d| d["checks"].delete_if { |c| c["id"] == "rate_budget" } } }
+        .to raise_error(described_class::Invalid, /check rate_budget: missing/)
+      expect { load_variant { |d| d["checks"] << d["checks"].first.deep_dup } }
+        .to raise_error(described_class::Invalid, /check contract_drift: listed 2 times/)
+      expect { load_variant { |d| d["checks"] << d["checks"].first.deep_dup.merge("id" => "extra_check") } }
+        .to raise_error(described_class::Invalid, /check extra_check/)
+      expect { load_variant { |d| check_entry(d, "contract_drift")["id"] = "contract_drifts" } }
+        .to raise_error(described_class::Invalid, /contract_drifts.*|check contract_drift: missing/m)
+    end
+```
+
+Example 14. Missing, duplicated, extra and renamed ids are each refused, so exactly six checks must exist.
+
+```ruby
+    it "refuses a schedule Fugit cannot read, naming the check" do
+      expect { load_variant { |d| check_entry(d, "signature_replay")["schedule"] = "every purple moon" } }
+        .to raise_error(described_class::Invalid, /check signature_replay: schedule "every purple moon"/)
+    end
+```
+
+Example 15. A schedule that Fugit cannot read (`every purple moon`) is refused with the schedule in the message.
+
+```ruby
+    it "accepts an event-only check with no schedule" do
+      manifest = load_variant do |d|
+        entry = check_entry(d, "milestone_correctness")
+        entry["triggers"] = [ "event" ]
+        entry.delete("schedule")
+      end
+
+      expect(manifest.check("milestone_correctness")).not_to be_scheduled
+      expect(manifest.recurring_tasks.keys).not_to include("canary_check_milestone_correctness")
+    end
+```
+
+Example 16. A check that runs only on an event may have no schedule, and gets no recurring task.
+
+```ruby
+    it "refuses a GET endpoint that contract_drift has no call for (no silent skip)" do
+      stub_const("Canary::Checks::ContractDrift::CALLS", Canary::Checks::ContractDrift::CALLS.except("kit.tags.list"))
+
+      expect { described_class.load(shipped_path) }
+        .to raise_error(described_class::Invalid, /endpoint kit\.tags\.list: a GET endpoint with no drift call/)
+    end
+```
+
+Example 17. A GET endpoint with no call in `ContractDrift::CALLS` is refused, so a check cannot silently skip an endpoint. `stub_const` swaps the constant for this example only.
+
+```ruby
+    it "accepts a non-GET endpoint id and leaves it out of the drift list" do
+      manifest = load_variant { |d| d["endpoints"] << "kit.subscribers.create" }
+
+      expect(manifest.endpoints).to include("kit.subscribers.create")
+      expect(manifest.get_endpoint_ids).not_to include("kit.subscribers.create")
+    end
+```
+
+Example 18. A non-GET endpoint is accepted and left out of the drift list.
+
+```ruby
+    it "reports every problem in one error, not only the first" do
+      expect do
+        load_variant do |d|
+          d["endpoints"] << "kit.broadcasts.list"
+          check_entry(d, "contract_drift")["class"] = "Canary::Checks::DoesNotExist"
+          check_entry(d, "signature_replay")["schedule"] = "every purple moon"
+          d["checks"].delete_if { |c| c["id"] == "rate_budget" }
+        end
+      end.to raise_error(described_class::Invalid) { |error|
+        expect(error.message).to include("kit.broadcasts.list", "contract_drift", "signature_replay", "rate_budget")
+      }
+    end
+```
+
+Example 19. Several problems at once are all in one error message, not just the first.
+
+```ruby
+    it "refuses a file that is not YAML or not a mapping" do
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "m.yml")
+        File.write(path, "- just\n- a list\n")
+        expect { described_class.load(path) }.to raise_error(described_class::Invalid, /not a mapping/)
+        File.write(path, "a: [unclosed")
+        expect { described_class.load(path) }.to raise_error(described_class::Invalid, /cannot read it/)
+        expect { described_class.load(File.join(dir, "missing.yml")) }.to raise_error(described_class::Invalid, /cannot read it/)
+      end
+    end
+```
+
+Example 20. A file that is not a mapping, one that is not YAML, and one that does not exist are each refused with a clear message.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "recurring tasks (ADR-04, QA-09)" do
+    let(:manifest) { described_class.load(shipped_path) }
+```
+
+A group for the recurring tasks (ADR-04, QA-09).
+
+```ruby
+    it "has one task per scheduled check, with the check id as its argument and a schedule Fugit reads as a cron" do
+      tasks = manifest.recurring_tasks
+
+      expect(tasks.keys).to eq(six_ids.map { |id| "canary_check_#{id}" })
+      tasks.each do |key, task|
+        id = key.delete_prefix("canary_check_")
+        expect(task).to include("class" => "RunCheckJob", "args" => [ id ])
+        expect(Fugit.parse(task["schedule"])).to be_a(Fugit::Cron), key
+      end
+      expect(tasks.values.map { |t| t["schedule"] }).to include("every hour at minute 40", "every day at 3:10am")
+    end
+```
+
+Example 21. One task per scheduled check, named `canary_check_<id>`, with the right class, the check id as its argument, and a schedule Fugit reads as cron.
+
+```ruby
+    it "drops the task of a check that is removed (the manifest object, without the boot refusal)" do
+      data = shipped.deep_dup
+      data["checks"].delete_if { |c| c["id"] == "rate_budget" }
+
+      expect(described_class.new(data).recurring_tasks.keys).not_to include("canary_check_rate_budget")
+    end
+```
+
+Example 22. If a check is removed from the data, its task disappears (using `new`, which skips the boot refusal).
+
+```ruby
+    it "reaches Solid Queue: config/recurring.yml is exactly what the manifest generates (the generated-file path, A-AS-03)" do
+      expect(Rails.root.join("config/recurring.yml").read).to eq(manifest.recurring_yaml)
+    end
+```
+
+Example 23. The saved `config/recurring.yml` is exactly what the manifest generates.
+
+```ruby
+    it "reaches Solid Queue: its own configuration reads every scheduled check as a production task Solid Queue can build" do
+      # The test database has no solid_queue tables (they live in the queue database in production), so the
+      # RecurringTask rows cannot be built here. Solid Queue's own reader of the file is used, and the two things
+      # RecurringTask validates are checked by hand: a schedule Fugit reads as a cron, and a class that exists.
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+      configuration = SolidQueue::Configuration.new(recurring_schedule_file: Rails.root.join("config/recurring.yml"), only_recurring: true)
+
+      tasks = configuration.send(:recurring_tasks_config)
+      expect(tasks.keys.map(&:to_s)).to include(*six_ids.map { |id| "canary_check_#{id}" }, "clear_solid_queue_finished_jobs")
+      scheduled = tasks.select { |key, _| key.to_s.start_with?("canary_check_") }
+      expect(scheduled.size).to eq(6)
+      scheduled.each do |key, task|
+        expect(task[:class].constantize).to be < ApplicationJob
+        expect(Fugit.parse(task[:schedule])).to be_a(Fugit::Cron), key.to_s
+      end
+      expect(scheduled.values.flat_map { |task| task[:args] }).to match_array(six_ids)
+    end
+```
+
+Example 24. Solid Queue's own reader sees every scheduled check as a production task. The test database has no queue tables, so the task rows cannot be built; the example uses Solid Queue's reader and checks by hand the two things a task needs: a schedule Fugit reads, and a class that exists. `allow(Rails).to receive(:env)` makes the code think it is production for this example only.
+
+```ruby
+    it "is not scheduled in development or test (only the production block exists)" do
+      expect(YAML.safe_load(Rails.root.join("config/recurring.yml").read).keys).to eq([ "production" ])
+    end
+  end
+```
+
+Example 25. The generated file has only a `production` block, so a development server never calls Kit every hour.
+
+```ruby
+  describe "boot refusal" do
+```
+
+A group for the boot refusal.
+
+```ruby
+    it "raises Invalid naming the bad id when the boot hook meets a bad manifest" do
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "app_manifest.yml")
+        data = shipped.deep_dup
+        check_entry(data, "token_health")["class"] = "Canary::Checks::Nope"
+        File.write(path, data.to_yaml)
+
+        expect { described_class.boot!(path: path) }.to raise_error(described_class::Invalid, /token_health/)
+      end
+    end
+```
+
+Example 26. The boot method raises `Invalid` naming the bad id when it meets a bad manifest.
+
+```ruby
+    it "keeps the last good manifest when a boot attempt fails" do
+      before = described_class.current
+      expect { described_class.boot!(path: "/nonexistent/app_manifest.yml") }.to raise_error(described_class::Invalid)
+
+      expect(described_class.current).to equal(before)
+    end
+```
+
+Example 27. A failed boot attempt keeps the last good manifest (`equal` checks it is the very same object).
+
+```ruby
+    it "has an initializer that runs Manifest.boot! after the app is initialised, and has no environment knob" do
+      captured = nil
+      allow(Rails.application.config).to receive(:after_initialize) { |&block| captured = block }
+      initializer = Rails.root.join("config/initializers/canary_manifest.rb")
+      load initializer
+
+      expect(captured).to be_a(Proc)
+      expect(Canary::Manifest).to receive(:boot!).once
+      captured.call(Rails.application)
+      expect(initializer.read).not_to match(/ENV/)
+    end
+```
+
+Example 28. The initializer runs `Manifest.boot!` once after initialisation, and the file mentions no environment variable. The example captures the block given to `after_initialize`, loads the initializer, runs the block and expects `boot!` to be called.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "time budgets (sprint review, resolution 7)" do
+```
+
+A group for time budgets (sprint review resolution 7).
+
+```ruby
+    it "gives every check room for at least one Kit call, and the two multi-call checks room for all of theirs" do
+      manifest = described_class.load(shipped_path)
+      call = Canary::Checks::Base::KIT_CALL_BUDGET_S
+
+      expect(call).to eq(Kit::Client::OPEN_TIMEOUT + Kit::Client::READ_TIMEOUT)
+      expect(manifest.checks.map(&:timeout_s)).to all(be >= call)
+      # webhook_round_trip: two Kit calls, then waits up to 120 s for the event
+      expect(2 * call + Canary::Checks::WebhookRoundTrip::WAIT_SECONDS).to be <= manifest.check("webhook_round_trip").timeout_s
+      # signature_replay: four own-URL posts, each limited by its own open and read timeouts
+      probe = Canary::Checks::SignatureReplay::OPEN_TIMEOUT + Canary::Checks::SignatureReplay::READ_TIMEOUT
+      expect(4 * probe).to be <= manifest.check("signature_replay").timeout_s
+    end
+  end
+```
+
+Example 29. Every check has room for at least one Kit call. `webhook_round_trip` has room for two calls and the 120 second wait. `signature_replay` has room for four posts, each limited by its own timeouts.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/canary/note_templates_spec.rb
+<!-- sha: 6e505eb8f9e8 -->
+
+Tests for `Canary::NoteTemplates`: the fixed frame for every check and status, the approved summaries, no email, no token, no exception message and no long dash in public text. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-days-since-003 section 2.2: the note frame is fixed; the summary comes from a per-check template. No LLM,
+# no network. These notes are public text on the board, so no email, no token, no exception message, no long dash.
+```
+
+A comment: the note frame is fixed and the summary comes from a template per check. The notes are public text on the board, so no email, no token, no exception message and no long dash may appear.
+
+```ruby
+RSpec.describe Canary::NoteTemplates do
+```
+
+`RSpec.describe Canary::NoteTemplates` says which module is under test.
+
+```ruby
+  let(:ran_at) { Time.utc(2026, 12, 2, 3, 0, 4) }
+```
+
+`ran_at` is one fixed time, so the expected text never changes.
+
+```ruby
+  let(:frame) { /\A(?<id>\w+) failed at 2026-12-02T03:00:04Z: (?<summary>[^\n]+)\. Evidence below\. Cause not yet classified\.\z/ }
+```
+
+`frame` is a regular expression for the whole note, with named groups. `\A` and `\z` mean start and end of the text.
+
+```ruby
+  def run(check_id, status, evidence) = CheckRun.new(check_id: check_id, status: status, evidence: evidence, ran_at: ran_at)
+```
+
+`run` is a helper that builds a `CheckRun` in memory (`new`, not saved) from an id, a status and evidence.
+
+```ruby
+  let(:drift) do
+    { "endpoints" => [
+      { "id" => "kit.account.get", "result" => "drift", "http_status" => 200, "paths" => [ "/account/plan", "/account/plan/on_trial" ] },
+      { "id" => "kit.tags.list", "result" => "pass", "http_status" => 200, "paths" => [] }
+    ] }
+  end
+```
+
+`drift` is evidence of one drifted endpoint (with two failing paths) and one passing endpoint.
+
+```ruby
+  let(:cases) do
+    {
+      "contract_drift" => [ "fail", drift ],
+      "webhook_round_trip" => [ "fail", { "failure" => "no_event", "endpoint_id" => 6030, "subscriber_id" => 4_412_185_600, "wait_seconds" => 120 } ],
+      "webhook_round_trip (disabled)" => [ "fail", { "failure" => "endpoint_not_active", "endpoint_id" => 6030, "endpoint_status" => "disabled" } ],
+      "webhook_round_trip (missing)" => [ "fail", { "failure" => "endpoint_missing", "endpoint_id" => 6030 } ],
+      "webhook_round_trip (422)" => [ "fail", { "failure" => "rejected", "http_status" => 422 } ],
+      "signature_replay" => [ "fail", { "probes" => [ { "name" => "forged", "status" => 200 }, { "name" => "stale", "status" => 401 }, { "name" => "replayed", "status" => 401 }, { "name" => "fresh", "status" => 200 } ] } ],
+      "rate_budget" => [ "fail", { "peak_per_minute" => 312 } ],
+      "token_health" => [ "fail", {} ],
+      "contract_drift (error)" => [ "error", { "error_class" => "Kit::RateLimited" } ]
+    }
+  end
+```
+
+`cases` is one example of evidence for each check and each status, including a 422 evidence with a status and no message. Every spec below uses it.
+
+```ruby
+  it "renders the CON-003 frame for every fail and error of every check, and the second error summary names only the class" do
+    cases.each do |label, (status, evidence)|
+      check_id = label.split.first
+      note = described_class.note(run(check_id, status, evidence))
+
+      expect(note).to match(frame), "#{label}: #{note}"
+      expect(note).not_to match(/[–—]/), "#{label}: long dash"
+      expect(note).not_to match(/@|Bearer|api_key|<redacted>/), label
+    end
+  end
+```
+
+Example 1. Every case must match the frame, hold no long dash, and no `@`, `Bearer`, `api_key` or `<redacted>`. The `, label` after each `expect` is the message printed when a case fails, so you know which one.
+
+```ruby
+  it "follows the stated summary for contract_drift: the endpoint, then the paths with the missing key" do
+    note = described_class.note(run("contract_drift", "fail", drift))
+
+    expect(note).to eq("contract_drift failed at 2026-12-02T03:00:04Z: Kit's kit.account.get response is missing or changed /account/plan, /account/plan/on_trial. Evidence below. Cause not yet classified.")
+  end
+```
+
+Example 2. The `contract_drift` note must equal the stated text exactly: the endpoint, then the paths with the missing key.
+
+```ruby
+  it "uses the approved summaries for the other checks (Ambiguity 18)" do
+    expect(described_class.note(run("webhook_round_trip", "fail", cases["webhook_round_trip"].last))).to include("no subscriber.created for subscriber 4412185600 within 120 s")
+    expect(described_class.note(run("webhook_round_trip", "fail", cases["webhook_round_trip (disabled)"].last))).to include("endpoint 6030 is disabled")
+    expect(described_class.note(run("webhook_round_trip", "fail", cases["webhook_round_trip (missing)"].last))).to include("endpoint 6030 is not listed")
+    expect(described_class.note(run("signature_replay", "fail", cases["signature_replay"].last))).to include("our webhook endpoint answered 200, 401, 401, 200, expected 401, 401, 401, 200")
+    expect(described_class.note(run("rate_budget", "fail", cases["rate_budget"].last))).to include("peak 312 Kit calls in one minute, limit 300")
+  end
+```
+
+Example 3. The approved summaries of the other checks (sprint review ambiguity 18): the round trip with no event, a disabled and a missing endpoint, the replay statuses and the rate peak.
+
+```ruby
+  it "names the exception class and nothing from its message for status error" do
+    evidence = { "error_class" => "RuntimeError", "message" => "secret stuff a@b.co" }
+
+    note = described_class.note(run("rate_budget", "error", evidence))
+
+    expect(note).to include("the check could not run: RuntimeError")
+    expect(note).not_to include("secret stuff")
+  end
+```
+
+Example 4. For status `error` the note names the exception class and nothing from the exception message, even if the evidence holds one.
+
+```ruby
+  it "falls back to a plain summary for a check this slice has no template for (Part B checks)" do
+    expect(described_class.note(run("token_health", "fail", {}))).to include("the token_health check reported fail")
+  end
+```
+
+Example 5. A check with no template (the Part B ones) gets a plain default sentence.
+
+```ruby
+  it "gives a short human title for each case, never empty and never an email" do
+    cases.each do |label, (status, evidence)|
+      title = described_class.title(run(label.split.first, status, evidence))
+
+      expect(title).to be_present, label
+      expect(title).not_to match(/@/), label
+    end
+    expect(described_class.title(run("contract_drift", "fail", drift))).to eq("kit.account.get changed")
+    expect(described_class.title(run("webhook_round_trip", "fail", cases["webhook_round_trip"].last))).to eq("No webhook within 120 s")
+  end
+```
+
+Example 6. Every title is present and has no `@`, and two exact titles are checked.
+
+```ruby
+  it "renders opened_at as ISO 8601 UTC with a Z, whatever the zone of the time" do
+    zoned = run("rate_budget", "fail", { "peak_per_minute" => 300 }).tap { |r| r.ran_at = Time.new(2026, 12, 2, 8, 45, 4, "+05:45") }
+
+    expect(described_class.note(zoned)).to include("failed at 2026-12-02T03:00:04Z")
+  end
+```
+
+Example 7. The time is shown as UTC with a `Z` even when the run time was given in another zone (`+05:45`). `tap` runs a block on an object and returns the object.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/db/seeds_spec.rb
+<!-- sha: 12a4af4cc8f4 -->
+
+Tests for `db/seeds.rb` (CON-days-since-003 I-09): the DIS-001 entry is created once and is valid against the public schema; running the seeds again changes nothing. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-days-since-003 I-09: the seeds create the DIS-001 incidents once. Running them again changes nothing.
+RSpec.describe "db/seeds.rb" do
+```
+
+A comment and the describe: the seeds create the DIS-001 incidents once.
+
+```ruby
+  let(:seeds) { Rails.root.join("db/seeds.rb") }
+  let(:schema) { JSONSchemer.schema(Rails.root.join("config/contracts/incident.schema.json")) }
+```
+
+`seeds` is the path of the file. `schema` is the public `INCIDENT` schema.
+
+```ruby
+  # The public field names of the INCIDENT schema (Slice 5 owns the real mapping).
+  def to_public_hash(incident)
+    {
+      "id" => incident.id, "check_id" => incident.check_id, "title" => incident.title, "state" => incident.state,
+      "cause" => incident.cause, "opened_at" => incident.opened_at.utc.iso8601, "closed_at" => incident.closed_at&.utc&.iso8601,
+      "ttf_minutes" => incident.ttf_minutes, "human_minutes" => incident.human_minutes,
+      "found_while_building" => incident.found_while_building, "note" => incident.note, "github_issue_url" => incident.github_issue_url
+    }
+  end
+```
+
+`to_public_hash` maps an incident to the public field names, as in the model spec.
+
+```ruby
+  def run_seeds = silence_stream { load seeds }
+```
+
+`run_seeds` runs the seeds file with `load` and hides what it prints.
+
+```ruby
+  def silence_stream
+    original = $stdout
+    $stdout = StringIO.new
+    yield
+  ensure
+    $stdout = original
+  end
+```
+
+`silence_stream` swaps `$stdout` for an in-memory buffer and puts it back in `ensure`, which runs even if the block raises. A spec must leave global state as it found it.
+
+```ruby
+  it "creates the CON-003 section 5 entry, closed, cause kit, found while building, and it validates against INCIDENT" do
+    run_seeds
+
+    incident = Incident.find_by!(found_while_building: true, title: "Kit accepted the same refresh token twice")
+    expect(to_public_hash(incident).except("id")).to eq(
+      "check_id" => "token_health", "title" => "Kit accepted the same refresh token twice", "state" => "closed", "cause" => "kit",
+      "opened_at" => "2026-11-29T14:00:00Z", "closed_at" => "2026-11-29T14:15:00Z", "ttf_minutes" => 15, "human_minutes" => 15,
+      "found_while_building" => true, "note" => "Kit's docs say refresh tokens are single-use; a reused one returned 200.", "github_issue_url" => nil
+    )
+    expect(schema.validate(to_public_hash(incident)).to_a).to eq([])
+  end
+```
+
+Example 1. After one run the seeded entry exists, with the exact values the contract gives (closed, cause `kit`, found while building, 15 minutes), and it validates against `INCIDENT`.
+
+```ruby
+  it "leaves one row of each entry after running twice" do
+    2.times { run_seeds }
+
+    expect(Incident.where(found_while_building: true).group(:title).count.values.uniq).to eq([ 1 ])
+  end
+```
+
+Example 2. Running the seeds twice still leaves one row per entry.
+
+```ruby
+  it "leaves an unrelated incident alone" do
+    other = Incident.create!(check_id: "contract_drift", title: "kit.account.get changed", opened_at: Time.utc(2026, 12, 2), last_failed_at: Time.utc(2026, 12, 2))
+    before = other.attributes
+
+    run_seeds
+
+    expect(other.reload.attributes).to eq(before)
+  end
+```
+
+Example 3. An unrelated incident is not changed.
+
+```ruby
+  it "does not touch a seeded incident the owner has classified since" do
+    run_seeds
+    incident = Incident.find_by!(found_while_building: true)
+    incident.update!(human_minutes: 40)
+
+    run_seeds
+
+    expect(incident.reload.human_minutes).to eq(40)
+  end
+```
+
+Example 4. If the owner classified the seeded incident since (here, set 40 minutes), a new run of the seeds does not undo it.
+
+```ruby
+  it "creates exactly two incidents (I-09)" do
+    skip "owner: second DIS-001 seed entry (D-4)"
+
+    run_seeds
+
+    expect(Incident.where(found_while_building: true).count).to eq(2)
+  end
+```
+
+Example 5. The second DIS-001 entry waits for an owner answer (decision D-4). `skip` marks the example as pending with that reason. It is not hidden: RSpec reports it as pending.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/jobs/run_check_job_spec.rb
+<!-- sha: c129cd605b17 -->
+
+Tests for `RunCheckJob`: a pass writes one row, a check that raises becomes an error with only a class name, a check that overruns its limit is stopped (the one real sleep in the slice), a recorder failure keeps the run, an unknown id raises, and there is no `retry_on`. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-days-since-003 section 1.2: RunCheckJob writes one CheckRun per run and hands it to the recorder.
+```
+
+A comment: the job writes one `CheckRun` per run and hands it to the recorder.
+
+```ruby
+RSpec.describe RunCheckJob do
+```
+
+The job under test.
+
+```ruby
+  let(:manifest_check) { Canary::Manifest::Check.new(id: "spec_check", class_name: "SpecChecks::Subject", priority: "must", triggers: [ "schedule" ], schedule: "every hour", timeout_s: 1) }
+```
+
+`manifest_check` is a made-up manifest entry for a check called `spec_check`.
+
+```ruby
+  def define_check(&perform)
+    klass = Class.new(Canary::Checks::Base)
+    klass.define_method(:perform, &perform)
+    stub_const("SpecChecks::Subject", klass)
+    allow(Canary::Manifest).to receive(:check).with("spec_check").and_return(manifest_check)
+  end
+```
+
+`define_check` builds a new check class whose `perform` is the block the example gives (`define_method`), registers it under a name with `stub_const` (it exists only for this example), and makes the manifest answer with the made-up entry.
+
+```ruby
+  it "writes a pass as a CheckRun with the start time and an integer duration, and opens no incident" do
+    define_check { pass("n" => 1) }
+
+    freeze_time do
+      run = described_class.perform_now("spec_check")
+
+      expect(run).to have_attributes(check_id: "spec_check", status: "pass", ran_at: Time.current, evidence: { "n" => 1 })
+      expect(run.duration_ms).to be_a(Integer)
+    end
+    expect(Incident.count).to eq(0)
+  end
+```
+
+Example 1. A pass writes a `CheckRun` with the id, the status, the start time and the evidence, a whole-number duration, and opens no incident.
+
+```ruby
+  it "writes two rows for two sequential runs" do
+    define_check { pass }
+
+    2.times { described_class.perform_now("spec_check") }
+
+    expect(CheckRun.count).to eq(2)
+  end
+```
+
+Example 2. Two runs write two rows.
+
+```ruby
+  {
+    "StandardError" => -> { raise StandardError, "secret detail canary@example.com" },
+    "Timeout::Error" => -> { raise Timeout::Error, "took too long" }
+  }.each do |name, failure|
+    it "records a check that raises #{name} as an error with only the class name, and opens an incident" do
+      define_check { instance_exec(&failure) }
+
+      run = described_class.perform_now("spec_check")
+
+      expect(run.status).to eq("error")
+      expect(run.evidence["error_class"]).to eq(name)
+      expect(run.evidence.to_json).not_to include("secret detail", "canary@example", "took too long")
+      expect(Incident.sole).to have_attributes(check_id: "spec_check", closed_at: nil)
+    end
+  end
+```
+
+Two examples from one loop: a check that raises `StandardError` (with an email and a secret in its message) and one that raises `Timeout::Error`. Each becomes an error whose evidence has only the class name, none of the message text, and one open incident.
+
+```ruby
+  it "stops a check that overruns its timeout_s on the real clock (the one real sleep in the slice)" do
+    define_check { sleep 2 }
+    manifest_check_short = manifest_check.with(timeout_s: 1)
+    allow(Canary::Manifest).to receive(:check).with("spec_check").and_return(manifest_check_short)
+    stub_const("RunCheckJob::BACKSTOP_GRACE_S", 0)
+
+    run = described_class.perform_now("spec_check")
+
+    expect(run.status).to eq("error")
+    expect(run.evidence).to include("error_class" => "Timeout::Error", "timeout_s" => 1)
+    expect(Incident.count).to eq(1)
+  end
+```
+
+Example 3. A check that sleeps 2 seconds with a 1 second limit is stopped by the real `Timeout` (the grace is set to 0). The run is an error with `Timeout::Error` and the limit, and an incident is opened. This is the one real sleep in the slice.
+
+```ruby
+  it "keeps the CheckRun when the recorder raises, and lets the error out" do
+    define_check { fail_with("x" => 1) }
+    allow(Canary::IncidentRecorder).to receive(:record).and_raise(ActiveRecord::StatementInvalid, "disk is full")
+
+    expect { described_class.perform_now("spec_check") }.to raise_error(ActiveRecord::StatementInvalid)
+
+    expect(CheckRun.sole.status).to eq("fail")
+  end
+```
+
+Example 4. If the recorder raises, the error comes out of the job but the `CheckRun` is already saved.
+
+```ruby
+  it "raises naming the id for a check that is not in the manifest" do
+    expect { described_class.perform_now("nope") }.to raise_error(KeyError, /nope/)
+    expect(CheckRun.count).to eq(0)
+  end
+```
+
+Example 5. An id that is not in the manifest raises `KeyError` naming it, and no row is written.
+
+```ruby
+  it "records a check that is not built yet (Part B) as an error naming NotBuilt" do
+    run = described_class.perform_now("token_health")
+
+    expect(run.status).to eq("error")
+    expect(run.evidence["error_class"]).to eq("Canary::Checks::Base::NotBuilt")
+  end
+```
+
+Example 6. A check not built yet (Part B) is recorded as an error that names `NotBuilt`.
+
+```ruby
+  it "has no retry_on: a failed run is a result" do
+    expect(described_class.rescue_handlers).to eq([])
+  end
+```
+
+Example 7. The job has no `rescue_handlers`, so there is no `retry_on`: a failed run is a result and the next schedule tick is the retry.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/lib/evidence_spec.rb
+<!-- sha: 077aa2eef928 -->
+
+Tests for `Evidence.mask`: emails, secrets in every stated form, the review gaps (encoded and non-ASCII emails, `name=value` pairs, nested JSON, camelCase and header keys, Symbols, Basic auth, plain text tokens), values that must stay, idempotence, and a property test of 250 generated texts. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AS section 4 and SPEC section 5.4: Evidence.mask. Everything stored or shown as evidence passes through it.
+```
+
+A comment: everything stored or shown as evidence passes through `Evidence.mask`.
+
+```ruby
+RSpec.describe Evidence do
+```
+
+The module under test.
+
+```ruby
+  def mask(value) = described_class.mask(value)
+```
+
+`mask` is a short name for `described_class.mask`.
+
+```ruby
+  describe "emails" do
+```
+
+A group for emails.
+
+```ruby
+    it "masks an email in a string" do
+      expect(mask("Kit said bob.smith+test@mail.example.org is invalid")).to eq("Kit said x@example.com is invalid")
+    end
+```
+
+Example 1. An email in a sentence becomes `x@example.com`.
+
+```ruby
+    it "masks an email in a nested hash value, an array and a hash key" do
+      masked = mask("list" => [ "a@b.co", { "who" => "c@d.io" } ], "e@f.com" => "x")
+
+      expect(masked).to eq("list" => [ "x@example.com", { "who" => "x@example.com" } ], "x@example.com" => "x")
+    end
+```
+
+Example 2. An email in a nested hash value, in an array and as a hash key is masked.
+
+```ruby
+    it "masks two emails that collapse to one key without raising" do
+      expect(mask("a@b.co" => 1, "c@d.co" => 2).keys).to eq([ "x@example.com" ])
+    end
+```
+
+Example 3. Two emails that become one key do not raise: the two keys merge.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "secrets" do
+```
+
+A group for secrets.
+
+```ruby
+    it "never leaves the secret value in any of the stated forms" do
+      forms = [
+        "Authorization: Bearer abc123", "Bearer abc123", "api_key=abc123", "x-kit-api-key: abc123",
+        "X-Kit-Api-Key: abc123", %({"secret":"abc123"}), %({"refresh_token": "abc123"}), %({"Access_Token":"abc123"})
+      ]
+      forms.each { |form| expect(mask(form)).not_to include("abc123"), form }
+    end
+```
+
+Example 4. The secret value is gone in every stated form: Bearer text, `api_key=`, header lines and JSON text with `secret`, `refresh_token` and `Access_Token`.
+
+```ruby
+    it "uses the stated replacement text" do
+      expect(mask("Bearer abc123")).to eq("Bearer <redacted>")
+      expect(mask("api_key=abc123&x=1")).to eq("api_key=<redacted>&x=1")
+      expect(mask("X-Kit-Api-Key: abc123")).to eq("X-Kit-Api-Key: <redacted>")
+    end
+```
+
+Example 5. The replacement text is exact: `Bearer <redacted>`, `api_key=<redacted>&x=1` and `X-Kit-Api-Key: <redacted>`.
+
+```ruby
+    it "redacts the value under a secret-like key, at any depth, whatever its type" do
+      masked = mask("access_token" => "abc123", "CLIENT_SECRET" => "abc123", "nested" => { "password" => 5, "api_key" => { "a" => 1 }, "Authorization" => "abc123" })
+
+      expect(masked).to eq(
+        "access_token" => "<redacted>", "CLIENT_SECRET" => "<redacted>",
+        "nested" => { "password" => "<redacted>", "api_key" => "<redacted>", "Authorization" => "<redacted>" }
+      )
+    end
+```
+
+Example 6. The value under a secret-like key is redacted at any depth, whatever its type (a number or a hash too).
+
+```ruby
+    it "handles symbol keys" do
+      expect(mask(token: "abc123", ok: 1)).to eq(token: "<redacted>", ok: 1)
+    end
+```
+
+Example 7. Symbol keys work too.
+
+```ruby
+    it "leaves a key or value that only contains the word alone: token_health stays" do
+      expect(mask("token_health" => "token_health", "tokens_seen" => 3, "mytoken" => "v")).to eq("token_health" => "token_health", "tokens_seen" => 3, "mytoken" => "v")
+    end
+```
+
+Example 8. Names that only contain the word, such as `token_health`, `tokens_seen` and `mytoken`, are left alone.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "review gaps" do
+```
+
+A group for the gaps the review found.
+
+```ruby
+    def leaks?(value, *needles) = needles.any? { |needle| mask(value).inspect.include?(needle) }
+```
+
+`leaks?` is a small helper that tells whether any needle shows up in the masked value.
+
+```ruby
+    it "masks a URL-encoded email, an upper-case email and a non-ASCII email" do
+      expect(mask("GET /v4/subscribers?email_address=jo%40ex.com")).not_to include("jo%40", "ex.com")
+      expect(mask("JOHN@EXAMPLE.COM")).to eq("x@example.com")
+      expect(mask("jöhn@exämple.com")).to eq("x@example.com")
+    end
+```
+
+Example 9. A URL-encoded email (`%40`), an upper-case email and a non-ASCII email are all masked.
+
+```ruby
+    it "masks secret-looking name=value pairs in query and form text" do
+      expect(mask("https://x/cb?access_token=SEKRETVALUE1&code=ok")).not_to include("SEKRETVALUE1")
+      expect(mask("client_secret=SEKRETVALUE2")).to eq("client_secret=<redacted>")
+      expect(mask("password=SEKRETVALUE3&x=1")).to eq("password=<redacted>&x=1")
+    end
+```
+
+Example 10. Secret-looking `name=value` pairs in query and form text are masked: `access_token=`, `client_secret=` and `password=`.
+
+```ruby
+    it "masks Bearer in any case and Authorization: Basic" do
+      expect(mask("authorization: bearer SEKRETVALUE4")).not_to include("SEKRETVALUE4")
+      expect(mask("Authorization: Basic YWRtaW46ZGV2ZGV2ZGV2")).to eq("Authorization: Basic <redacted>")
+      expect(mask("Authorization: SEKRETVALUE9 trailing")).not_to include("SEKRETVALUE9")
+    end
+```
+
+Example 11. `Bearer` in any case, `Authorization: Basic` and a bare `Authorization:` value are masked.
+
+```ruby
+    it "masks a secret inside JSON that is itself inside a JSON string (escaped quotes)" do
+      nested = { "body" => { "api_secret" => "SEKRETVALUE5" }.to_json }.to_json
+      expect(nested).to include('\"api_secret\"')
+      expect(mask(nested)).not_to include("SEKRETVALUE5")
+      expect(mask(%({"token": 12345678}))).not_to include("12345678")
+    end
+```
+
+Example 12. A secret inside JSON that is itself inside a JSON string (so the quotes are escaped) is masked, and so is a numeric token.
+
+```ruby
+    it "treats camelCase and header-style hash keys as secret keys" do
+      masked = mask("accessToken" => "SEKRETVALUE6", "X-Kit-Api-Key" => "SEKRETVALUE7", "refresh_token_value" => "SEKRETVALUE8", "apiKey" => "q")
+
+      expect(masked.values).to all(eq("<redacted>"))
+    end
+```
+
+Example 13. CamelCase keys (`accessToken`, `apiKey`), header-style keys (`X-Kit-Api-Key`) and `refresh_token_value` count as secret keys.
+
+```ruby
+    it "masks Symbols, as values and as keys" do
+      expect(mask(a: :"jo@ex.com")).to eq(a: :"x@example.com")
+      expect(mask(token: :abc)).to eq(token: "<redacted>")
+      expect(mask("jo@ex.com": 1)).to eq("x@example.com": 1)
+    end
+```
+
+Example 14. Symbols are masked as values and as keys.
+
+```ruby
+    it "masks a signature header and a plain-text token" do
+      expect(mask("X-Kit-Signature: t=1,v1=abcdef0123456789")).not_to include("abcdef0123")
+      expect(mask("the token tok_abc123def was rejected")).not_to include("tok_abc123def")
+      expect(mask("token health is ok")).to eq("token health is ok")
+    end
+```
+
+Example 15. A signature header and a plain-text token (`token tok_...`) are masked, and the words `token health` are not.
+
+```ruby
+    it "stays idempotent on every gap case" do
+      cases = [ "a?email_address=jo%40ex.com", "jöhn@exämple.com", "x?access_token=ZZ9&y=1", "Authorization: Basic QQ9", %({"body":"{\\"api_secret\\":\\"ZZ9\\"}"}), "token tok_abc123def" ]
+      cases.each { |c| once = mask(c); expect(mask(once)).to eq(once), c }
+    end
+```
+
+Example 16. Masking is idempotent on every gap case: masking twice gives the same as masking once.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "everything else" do
+```
+
+A group for everything else.
+
+```ruby
+    it "leaves numbers, booleans, nil and plain text alone" do
+      value = { "n" => 1, "f" => 1.5, "t" => true, "z" => nil, "s" => "plain text 200 OK" }
+
+      expect(mask(value)).to eq(value)
+      expect(mask(42)).to eq(42)
+      expect(mask(nil)).to be_nil
+    end
+```
+
+Example 17. Numbers, booleans, `nil` and plain text are left alone.
+
+```ruby
+    it "does not change its input" do
+      input = { "a" => [ "b@c.de" ] }.freeze
+
+      expect { mask(input) }.not_to raise_error
+      expect(input).to eq("a" => [ "b@c.de" ])
+    end
+```
+
+Example 18. The input is not changed, even when frozen.
+
+```ruby
+    it "is idempotent" do
+      input = { "k" => "Bearer abc123 and a@b.co and api_key=zzz", "token" => "q", "list" => [ "x@example.com" ] }
+
+      once = mask(input)
+      expect(mask(once)).to eq(once)
+    end
+```
+
+Example 19. Masking is idempotent.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "property: random text", :property do
+```
+
+A group for the property test, tagged `:property`.
+
+```ruby
+    it "never leaves an email other than x@example.com, or a planted token, in 250 generated texts" do
+      rng = Random.new(1)
+```
+
+The property example: 250 generated texts. The generator is seeded with `Random.new(1)`.
+
+```ruby
+      words = %w[error status plan on_trial subscriber at the and 422 Kit said ok id]
+      emails = ->(r) { "#{(0...r.rand(1..8)).map { ("a".."z").to_a[r.rand(26)] }.join}#{[ ".", "+", "-", "_" ].sample(random: r)}u#{r.rand(99)}@#{%w[mail.com a-b.org x.io].sample(random: r)}" }
+      token = ->(r) { "tk#{r.rand(10**9)}Z" }
+      leftover_email = /[\w.+\-]+@[\w\-]+(\.[\w\-]+)+/
+```
+
+Helpers: a word list, a lambda that makes a random email, a lambda that makes a planted token such as `tk123Z`, and a pattern that finds any email.
+
+```ruby
+      250.times do |n|
+```
+
+The loop runs 250 times.
+
+```ruby
+        planted = []
+        parts = Array.new(rng.rand(1..12)) do
+          case rng.rand(5)
+          when 0 then emails.call(rng)
+          when 1 then (planted << token.call(rng)).then { "Bearer #{planted.last}" }
+          when 2 then (planted << token.call(rng)).then { "api_key=#{planted.last}" }
+          when 3 then (planted << token.call(rng)).then { "X-Kit-Api-Key: #{planted.last}" }
+          else words.sample(random: rng)
+          end
+        end
+```
+
+For each case it builds a random list of parts: an email, a Bearer token, an `api_key=` token, a header token or a plain word. It remembers each planted token.
+
+```ruby
+        text = parts.join(rng.rand(2).zero? ? " " : ", ")
+```
+
+The parts are joined with spaces or commas.
+
+```ruby
+        masked = mask("note" => text, "list" => [ text ])
+        flat = JSON.generate(masked)
+```
+
+It masks a hash and a list that hold the text, and turns the result into JSON.
+
+```ruby
+        expect(flat.scan(leftover_email).size).to eq(flat.scan("x@example.com").size), "case #{n}"
+        planted.each { |t| expect(flat).not_to include(t), "case #{n}" }
+        expect(mask(masked)).to eq(masked), "case #{n} not idempotent"
+```
+
+Then it checks three things: every email left is `x@example.com`, no planted token is left, and masking again changes nothing.
+
+```ruby
+      end
+    end
+  end
+end
+```
+
+The `end`s close the loop, the example, the group and the describe block.
+
+### src/spec/lib/kit/rate_counter_spec.rb
+<!-- sha: c3238ae408eb -->
+
+Tests for `Kit::RateCounter`: it counts per minute, counts failed calls, ignores calls older than an hour, never breaks the call it wraps, logs nothing sensitive and says when it is not available. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# CON-001 section 7 and AS section 3: Kit::RateCounter counts calls per minute for the rate_budget check.
+RSpec.describe Kit::RateCounter do
+```
+
+A comment and the class under test.
+
+```ruby
+  let(:store) { ActiveSupport::Cache::MemoryStore.new }
+  let(:client) { Kit::Client.new(access_token: "tok_SPEC_ONLY", logger: Logger.new(log)) }
+  let(:log) { StringIO.new }
+```
+
+`store` is a real in-memory cache, `client` is a Kit client with a fake token, and `log` collects what the client logs.
+
+```ruby
+  before { allow(Rails).to receive(:cache).and_return(store) }
+```
+
+Before each example, `Rails.cache` is replaced by that memory store (the test default is a null store that keeps nothing).
+
+```ruby
+  it "counts each call in the minute it was made" do
+    stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_list").to_json)
+    freeze_time do
+      client.tags
+      client.tags
+      travel 61.seconds
+      client.tags
+
+      counts = described_class.counts_for_last_hour
+      expect(counts.values).to contain_exactly(2, 1)
+    end
+  end
+```
+
+Example 1. Two calls and a third one 61 seconds later land in two different minutes: counts of 2 and 1. `freeze_time` stops the clock and `travel` moves it.
+
+```ruby
+  it "counts a failed call (a 503 and a timeout) as a call" do
+    freeze_time do
+      stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 503)
+      expect { client.tags }.to raise_error(Kit::Unavailable)
+      stub_request(:get, "https://api.kit.com/v4/tags").to_timeout
+      expect { client.tags }.to raise_error(Kit::Unavailable)
+
+      expect(described_class.counts_for_last_hour.values.sum).to eq(2)
+    end
+  end
+```
+
+Example 2. A 503 and a timeout each count as a call.
+
+```ruby
+  it "ignores calls older than an hour" do
+    freeze_time do
+      described_class.record(now: 61.minutes.ago)
+      described_class.record(now: 59.minutes.ago)
+
+      expect(described_class.counts_for_last_hour.values).to eq([ 1 ])
+    end
+  end
+```
+
+Example 3. A call 61 minutes ago is ignored, one 59 minutes ago is counted.
+
+```ruby
+  it "never breaks the Kit call it wraps when the cache raises" do
+    allow(store).to receive(:write).and_raise(StandardError, "cache is down")
+    stub = stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_list").to_json)
+
+    expect { client.tags }.not_to raise_error
+    expect(stub).to have_been_requested.once
+    expect { described_class.record }.not_to raise_error
+  end
+```
+
+Example 4. When the cache raises on write, the Kit call still works (it is made once) and `record` raises nothing. This is the `rescue StandardError` in the counter.
+
+```ruby
+  it "logs nothing and keeps no URL, header or token" do
+    stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_list").to_json)
+    client.tags
+
+    expect(log.string).not_to include("SPEC_ONLY")
+    expect(store.instance_variable_get(:@data).keys).to all(start_with(described_class::KEY_PREFIX))
+  end
+```
+
+Example 5. The log has no token, and every cache key starts with the counter prefix: no URL, header or token is stored.
+
+```ruby
+  it "says it is not available on a NullStore (the test default), so a check cannot pass on nothing" do
+    allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::NullStore.new)
+
+    expect(described_class.available?).to be(false)
+  end
+```
+
+Example 6. On a null store `available?` is false, so a check cannot pass on nothing.
+
+```ruby
+  it "says it is available on a real store" do
+    expect(described_class.available?).to be(true)
+  end
+```
+
+Example 7. On a real store it is true.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/models/check_run_spec.rb
+<!-- sha: 58cadd568378 -->
+
+Tests for `CheckRun`: the status list, required fields, the columns, and masking of evidence on every way of saving. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AS section 4: CheckRun is one result of one check. Written only by RunCheckJob (boundaries_spec); the model
+# validates the status and masks the evidence before every save.
+```
+
+A comment: only `RunCheckJob` writes these rows (`boundaries_spec` enforces it). The model validates the status and masks evidence.
+
+```ruby
+RSpec.describe CheckRun do
+```
+
+`RSpec.describe CheckRun` is the model under test; `described_class` means `CheckRun` below.
+
+```ruby
+  def build(**attrs)
+    described_class.new({ check_id: "contract_drift", status: "pass", duration_ms: 120, evidence: {}, ran_at: Time.current }.merge(attrs))
+  end
+```
+
+`build` makes a valid unsaved `CheckRun` and lets each example change one field. `**attrs` takes keyword arguments and `merge` lets them win.
+
+```ruby
+  it "accepts pass, fail and error, and nothing else" do
+    %w[pass fail error].each { |status| expect(build(status: status)).to be_valid }
+    [ "green", "never_run", "", nil ].each { |status| expect(build(status: status)).not_to be_valid }
+  end
+```
+
+Example 1. The three statuses are valid and four wrong ones (`green`, `never_run`, an empty string, `nil`) are not. `be_valid` calls `valid?`.
+
+```ruby
+  it "needs a check id and a ran_at" do
+    expect(build(check_id: nil)).not_to be_valid
+    expect(build(ran_at: nil)).not_to be_valid
+  end
+```
+
+Example 2. A missing check id or run time makes the row invalid.
+
+```ruby
+  it "has no column that could hold an email or a body" do
+    expect(described_class.column_names).to match_array(%w[id check_id status duration_ms evidence ran_at created_at updated_at])
+  end
+```
+
+Example 3. The table has exactly these columns and none that could hold an email or a body. `match_array` ignores order.
+
+```ruby
+  describe "masking on save (QA-07)" do
+```
+
+A nested `describe` for masking (QA-07).
+
+```ruby
+    let(:dirty) { { "msg" => "bad: bob@mail.example.org", "headers" => { "Authorization" => "Bearer abc123" }, "line" => "api_key=abc123" } }
+```
+
+`dirty` is evidence with an email, a bearer token and an `api_key=` text.
+
+```ruby
+    def raw_evidence(run) = ActiveRecord::Base.connection.select_value("SELECT evidence FROM check_runs WHERE id = #{run.id}")
+```
+
+`raw_evidence` reads the column straight from the database with SQL, so the example sees what is really stored, not what the object holds in memory.
+
+```ruby
+    it "masks on create" do
+      run = build(evidence: dirty)
+      run.save!
+
+      expect(raw_evidence(run)).not_to match(/bob@mail|abc123/)
+      expect(raw_evidence(run)).to include("x@example.com").and include("<redacted>")
+    end
+```
+
+Example 4. Masking on create: neither the email nor the token is in the stored text, and the placeholders are.
+
+```ruby
+    it "masks on update, and when validation is skipped" do
+      run = build.tap(&:save!)
+
+      run.update!(evidence: dirty)
+      expect(raw_evidence(run)).not_to match(/bob@mail|abc123/)
+
+      run.evidence = dirty.merge("again" => "z@y.io")
+      run.save!(validate: false)
+      expect(raw_evidence(run)).not_to match(/z@y\.io|abc123/)
+    end
+```
+
+Example 5. Masking on update, and on `save!(validate: false)`, which skips validations. The masking is a `before_save` callback, so it still runs.
+
+```ruby
+    it "masks symbol keys too" do
+      run = build(evidence: { token: "abc123", note: "q@w.er" })
+      run.save!
+
+      expect(raw_evidence(run)).not_to match(/abc123|q@w\.er/)
+    end
+```
+
+Example 6. A Symbol key such as `token:` is masked too.
+
+```ruby
+  end
+```
+
+`end` closes the masking group.
+
+```ruby
+  it "keeps two rows for two runs (no uniqueness on the check id)" do
+    2.times { build.save! }
+
+    expect(described_class.where(check_id: "contract_drift").count).to eq(2)
+  end
+```
+
+Example 7. Two runs of one check make two rows: a check id is not unique here.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/models/incident_spec.rb
+<!-- sha: 68fe71ceb70c -->
+
+Tests for `Incident`: the partial unique index, the rules about cause and state, the derived state and time to fix, masking on save, and that the columns can express every state of the public `INCIDENT` schema. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AS section 4 and CON-days-since-003 section 2.1: the incident record. One open incident per check id is
+# enforced by a partial unique index, so even a race cannot make two.
+RSpec.describe Incident do
+```
+
+A comment and the model under test: one open incident per check id, enforced by a partial unique index, so even a race cannot make two.
+
+```ruby
+  let(:opened) { Time.utc(2026, 12, 2, 3, 0, 4) }
+```
+
+`opened` is one fixed time.
+
+```ruby
+  def build(**attrs)
+    described_class.new({
+      check_id: "contract_drift", title: "kit.account.get changed", evidence: { "endpoint" => "kit.account.get" },
+      note: "contract_drift failed at 2026-12-02T03:00:04Z: x. Evidence below. Cause not yet classified.",
+      opened_at: opened, last_failed_at: opened
+    }.merge(attrs))
+  end
+```
+
+`build` makes a valid unsaved incident and lets each example change fields.
+
+```ruby
+  # The public field names of CON-003's INCIDENT schema. Slice 5 owns the real mapping; this guards that the
+  # columns can express every INCIDENT state.
+  def to_public_hash(incident)
+    {
+      "id" => incident.id, "check_id" => incident.check_id, "title" => incident.title, "state" => incident.state,
+      "cause" => incident.cause, "opened_at" => incident.opened_at.utc.iso8601, "closed_at" => incident.closed_at&.utc&.iso8601,
+      "ttf_minutes" => incident.ttf_minutes, "human_minutes" => incident.human_minutes,
+      "found_while_building" => incident.found_while_building, "note" => incident.note, "github_issue_url" => incident.github_issue_url
+    }
+  end
+```
+
+`to_public_hash` maps the model to the field names of the public `INCIDENT` schema. Slice 5 owns the real mapping. Here it only proves that the columns can express every state.
+
+```ruby
+  describe "the partial unique index" do
+```
+
+A group for the index.
+
+```ruby
+    it "refuses two open rows for one check id" do
+      build.save!
+
+      expect { build.save! }.to raise_error(ActiveRecord::RecordNotUnique)
+    end
+```
+
+Example 1. A second open row for one check raises `ActiveRecord::RecordNotUnique`. The database refuses it, not Ruby.
+
+```ruby
+    it "allows an open row beside closed ones for the same check id" do
+      build(closed_at: opened + 1.hour, cause: "pending").save!
+      build(closed_at: opened + 2.hours, cause: "kit").save!
+
+      expect { build.save! }.not_to raise_error
+    end
+```
+
+Example 2. Closed rows do not count: two closed rows and a new open one for the same check are fine, because the index only covers rows where `closed_at IS NULL`.
+
+```ruby
+    it "allows open rows for different check ids" do
+      build.save!
+
+      expect { build(check_id: "token_health").save! }.not_to raise_error
+    end
+```
+
+Example 3. Different check ids may be open at once.
+
+```ruby
+  end
+```
+
+`end` closes the index group.
+
+```ruby
+  describe "validations (the INCIDENT schema rules)" do
+```
+
+A group for the validation rules of the schema.
+
+```ruby
+    it "refuses an open incident with cause pending" do
+      expect(build(cause: "pending")).not_to be_valid
+    end
+```
+
+Example 4. An open incident cannot have the cause `pending`.
+
+```ruby
+    it "refuses a closed incident with cause null" do
+      expect(build(closed_at: opened + 1.hour, cause: nil)).not_to be_valid
+    end
+```
+
+Example 5. A closed incident cannot have no cause.
+
+```ruby
+    it "accepts the allowed causes and refuses others" do
+      %w[kit ours infra].each { |cause| expect(build(cause: cause)).to be_valid }
+      expect(build(cause: "bogus")).not_to be_valid
+      expect(build(closed_at: opened + 1.hour, cause: "pending")).to be_valid
+    end
+```
+
+Example 6. The three real causes are accepted, `bogus` is not, and `pending` is fine once closed.
+
+```ruby
+    it "needs a check id, a title and an opened_at" do
+      expect(build(check_id: nil)).not_to be_valid
+      expect(build(title: "")).not_to be_valid
+      expect(build(opened_at: nil)).not_to be_valid
+    end
+```
+
+Example 7. A check id, a title and an opened time are required.
+
+```ruby
+  end
+```
+
+`end` closes the validation group.
+
+```ruby
+  describe "derived values" do
+```
+
+A group for derived values.
+
+```ruby
+    it "derives state from closed_at" do
+      expect(build.state).to eq("open")
+      expect(build(closed_at: opened + 1.hour, cause: "pending").state).to eq("closed")
+    end
+```
+
+Example 8. State follows `closed_at`.
+
+```ruby
+    it "derives ttf_minutes as whole minutes, rounded down; nil while open" do
+      expect(build.ttf_minutes).to be_nil
+      expect(build(closed_at: opened + 15.minutes + 59.seconds, cause: "pending").ttf_minutes).to eq(15)
+      expect(build(closed_at: opened + 59.seconds, cause: "pending").ttf_minutes).to eq(0)
+    end
+
+    it "never reports a negative ttf_minutes, even for a closed_at before opened_at" do
+      expect(build(closed_at: opened - 5.minutes, cause: "pending").ttf_minutes).to eq(0)
+    end
+  end
+```
+
+Example 9. The time to fix is in whole minutes, rounded down (15 minutes 59 seconds is 15, 59 seconds is 0), and `nil` while open. The new example 9b builds an incident that closed five minutes before it opened (a clock that stepped back) and says the answer is 0, never negative, because the JSON schema only allows a non-negative integer.
+
+```ruby
+  describe "the public shape" do
+```
+
+A group for the public shape. `schema` loads the `INCIDENT` JSON schema.
+
+```ruby
+    let(:schema) { JSONSchemer.schema(Rails.root.join("config/contracts/incident.schema.json")) }
+
+    it "validates against INCIDENT for open, closed-pending and closed-classified rows" do
+      rows = [
+        build(check_id: "a"), build(check_id: "b", closed_at: opened + 1.day, cause: "pending"),
+        build(check_id: "c", closed_at: opened + 15.minutes, cause: "kit", human_minutes: 15, found_while_building: true)
+      ]
+      rows.each(&:save!)
+
+      rows.each { |row| expect(schema.validate(to_public_hash(row)).to_a).to eq([]), row.check_id }
+    end
+```
+
+Example 10. Three saved incidents (open, closed-pending, closed-classified) turned into public hashes all validate against the schema.
+
+```ruby
+    it "has no column named like an email or a body" do
+      expect(described_class.column_names).to match_array(%w[
+        id check_id title evidence note cause opened_at closed_at last_failed_at classified_at human_minutes
+        github_issue_url found_while_building created_at updated_at
+      ])
+    end
+```
+
+Example 11. The table has exactly these columns and none named like an email or a body.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "masking on save (QA-07)" do
+```
+
+A group for masking.
+
+```ruby
+    def raw(incident, column) = ActiveRecord::Base.connection.select_value("SELECT #{column} FROM incidents WHERE id = #{incident.id}")
+```
+
+`raw` reads one column straight from the database with SQL.
+
+```ruby
+    it "masks evidence, note and title on create and on update, even with validation off" do
+      incident = build(title: "bad for a@b.co", note: "Bearer abc123 for c@d.io", evidence: { "m" => "e@f.gh", "access_token" => "abc123" })
+      incident.save!
+      %w[evidence note title].each { |col| expect(raw(incident, col)).not_to match(/abc123|@(?!example\.com)\w/), col }
+
+      incident.update!(note: "api_key=abc123 and h@i.jk")
+      expect(raw(incident, "note")).not_to match(/abc123|h@i\.jk/)
+
+      incident.title = "again j@k.lm"
+      incident.save!(validate: false)
+      expect(raw(incident, "title")).not_to include("j@k.lm")
+    end
+```
+
+Example 12. An incident with emails and tokens in its title, note and evidence is stored masked on create, on update, and when saved with validation off.
+
+```ruby
+  end
+end
+```
+
+The last two `end`s close the group and the describe block.
+
+### src/spec/requests/admin_incidents_spec.rb
+<!-- sha: 3417b0e55d2e -->
+
+Tests for the admin page and classify action (AC-052): basic auth, no-store caching, the bodies the schema refuses (and the failing path each must name), classifying, form posts and the page. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-052 (CON-days-since-003 section 3, I-07): the owner classifies an incident with a cause and, optionally, the
+# human minutes. Basic auth, schema-checked body, unknown id 404, nothing changes on a refusal.
+```
+
+A comment (AC-052): the owner classifies an incident with a cause and, optionally, the human minutes. Basic auth, schema-checked body, unknown id 404, and nothing changes on a refusal.
+
+```ruby
+RSpec.describe "Admin incidents", type: :request do
+```
+
+A request spec: it drives the real app with `get` and `patch` and reads `response`.
+
+```ruby
+  let(:password) { "spec-admin-pw" }
+  let(:auth) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", password) } }
+  let(:json_headers) { auth.merge("Content-Type" => "application/json", "Accept" => "application/json") }
+```
+
+The password, a basic-auth header and JSON headers that add content type and accept.
+
+```ruby
+  let(:opened) { Time.utc(2026, 12, 2, 3, 0, 0) }
+```
+
+A fixed time.
+
+```ruby
+  let!(:incident) do
+    Incident.create!(check_id: "contract_drift", title: "kit.account.get changed", note: "contract_drift failed at x", evidence: { "endpoints" => [ { "id" => "kit.account.get" } ] },
+                     opened_at: opened, last_failed_at: opened, closed_at: opened + 15.minutes, cause: "pending")
+  end
+```
+
+`let!` builds a closed incident (cause `pending`) before each example, with evidence, a note and a title.
+
+```ruby
+  around { |example| with_env("ADMIN_PASSWORD" => "spec-admin-pw") { example.run } }
+```
+
+Each example runs with `ADMIN_PASSWORD` set for the block.
+
+```ruby
+  def patch_json(body, id: incident.id, headers: json_headers)
+    patch "/admin/incidents/#{id}", params: body.is_a?(String) ? body : body.to_json, headers: headers
+  end
+```
+
+`patch_json` sends a PATCH to the incident with a JSON body (or a raw string).
+
+```ruby
+  def unchanged!
+    expect(incident.reload.attributes).to eq(@before)
+  end
+```
+
+`unchanged!` checks that the incident row is exactly as it was before.
+
+```ruby
+  before { @before = incident.attributes }
+```
+
+Before each example, the incident's attributes are saved in `@before`.
+
+```ruby
+  describe "authentication" do
+```
+
+A group for authentication.
+
+```ruby
+    it "answers 401 to GET /admin and PATCH with no Authorization header, a wrong password, or an empty one" do
+      wrong = { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "nope") }
+      empty = { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "") }
+      other_user = { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("root", password) }
+
+      [ {}, wrong, empty, other_user ].each do |headers|
+        get "/admin", headers: headers
+        expect(response).to have_http_status(:unauthorized)
+        patch_json({ cause: "ours" }, headers: headers.merge("Content-Type" => "application/json"))
+        expect(response).to have_http_status(:unauthorized)
+      end
+      unchanged!
+    end
+```
+
+Example 1. GET `/admin` and PATCH answer 401 with no header, a wrong password, an empty one or another user name, and the incident does not change.
+
+```ruby
+    it "refuses everything in production when ADMIN_PASSWORD is unset or blank, even an empty password" do
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+      [ nil, "", "  " ].each do |value|
+        with_env("ADMIN_PASSWORD" => value) do
+          [ auth, { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "") } ].each do |headers|
+            get "/admin", headers: headers
+            expect(response).to have_http_status(:unauthorized)
+          end
+        end
+      end
+    end
+```
+
+Example 2. In production with a missing, empty or blank `ADMIN_PASSWORD`, everything is refused, even an empty password.
+
+```ruby
+    it "accepts the development default password when ADMIN_PASSWORD is unset (development and test only)" do
+      with_env("ADMIN_PASSWORD" => nil) do
+        get "/admin", headers: { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "dev") }
+
+        expect(response).to have_http_status(:ok)
+      end
+    end
+```
+
+Example 3. In test with no `ADMIN_PASSWORD`, the development default password is accepted.
+
+```ruby
+    it "sends Cache-Control no-store on every /admin answer" do
+      get "/admin", headers: auth
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      get "/admin"
+      expect(response.headers["Cache-Control"]).to include("no-store")
+    end
+```
+
+Example 4. Every `/admin` answer, with or without credentials, sends `Cache-Control: no-store`.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "a body the schema refuses (ADMIN_CLASSIFY)" do
+```
+
+A group for bodies the schema refuses (ADMIN_CLASSIFY).
+
+```ruby
+    # body => the JSON path the 422 must name
+```
+
+A comment: each body is paired with the JSON path the 422 must name.
+
+```ruby
+    {
+      { cause: "pending" } => "/cause", { cause: "bogus" } => "/cause", { human_minutes: 5 } => "/cause",
+      { cause: "ours", human_minutes: -1 } => "/human_minutes", { cause: "ours", human_minutes: 10_001 } => "/human_minutes",
+      { cause: "ours", human_minutes: "12" } => "/human_minutes", { cause: "ours", note: "x" } => "/note"
+    }.each do |body, path|
+```
+
+The hash of seven bad bodies and their expected paths: `pending` and `bogus` as a cause, minutes with no cause, minutes below 0, above 10000, a string, and an extra `note` field.
+
+```ruby
+      it "answers 422 and changes nothing for #{body.to_json}" do
+        patch_json(body)
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(JSON.parse(response.body)).to include("error" => "invalid")
+        expect(JSON.parse(response.body)["paths"]).to include(path)
+        unchanged!
+      end
+    end
+```
+
+A loop makes one example from each: the answer is 422, the body says `invalid`, its `paths` list includes the expected path (not just any array), and nothing changed.
+
+```ruby
+    it "answers 422 naming /cause for a blank cause, from a form or from JSON, and changes nothing" do
+      patch "/admin/incidents/#{incident.id}", params: { cause: "", human_minutes: "" }, headers: auth
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(JSON.parse(response.body)["paths"]).to include("/cause")
+
+      patch_json({ cause: "" })
+      expect(response).to have_http_status(:unprocessable_content)
+      unchanged!
+    end
+```
+
+Example 5. A blank cause, from a form or from JSON, is a 422 that names `/cause`, and nothing changes. The blank option of the cause menu posts an empty value, so this is the guard behind it.
+
+```ruby
+    it "answers 422 for a JSON body that is not an object" do
+      patch_json("[1]")
+
+      expect(response).to have_http_status(:unprocessable_content)
+      unchanged!
+    end
+```
+
+Example 6. A JSON body that is not an object is a 422.
+
+```ruby
+    it "answers 404 for an unknown id" do
+      patch_json({ cause: "ours" }, id: incident.id + 100)
+
+      expect(response).to have_http_status(:not_found)
+      unchanged!
+    end
+```
+
+Example 7. An unknown id is a 404.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "classifying" do
+```
+
+A group for classifying.
+
+```ruby
+    it "sets cause, human minutes and classified_at on a closed pending incident, and leaves the times and state alone" do
+      freeze_time do
+        patch_json({ cause: "ours", human_minutes: 12 })
+
+        expect(response).to have_http_status(:ok)
+        incident.reload
+        expect(incident).to have_attributes(cause: "ours", human_minutes: 12, classified_at: Time.current, opened_at: opened, closed_at: opened + 15.minutes, state: "closed")
+      end
+    end
+```
+
+Example 8. A good body sets the cause, the minutes and `classified_at` (the frozen time) and leaves the opened and closed times and the state alone.
+
+```ruby
+    %w[kit infra].each do |cause|
+```
+
+A loop over two causes.
+
+```ruby
+      it "accepts #{cause}" do
+        patch_json({ cause: cause })
+
+        expect(incident.reload.cause).to eq(cause)
+      end
+    end
+```
+
+Example 9 (twice). The causes `kit` and `infra` are accepted.
+
+```ruby
+    it "keeps the existing minutes when they are omitted" do
+      incident.update!(human_minutes: 30)
+
+      patch_json({ cause: "kit" })
+
+      expect(incident.reload).to have_attributes(cause: "kit", human_minutes: 30)
+    end
+```
+
+Example 10. Omitted minutes keep the existing value.
+
+```ruby
+    it "allows classifying an open incident" do
+      open_incident = Incident.create!(check_id: "rate_budget", title: "Kit call rate is too high", opened_at: opened, last_failed_at: opened)
+
+      patch_json({ cause: "infra", human_minutes: 5 }, id: open_incident.id)
+
+      expect(open_incident.reload).to have_attributes(cause: "infra", human_minutes: 5, closed_at: nil, state: "open")
+    end
+```
+
+Example 11. An open incident may be classified too.
+
+```ruby
+    it "moves no other incident" do
+      other = Incident.create!(check_id: "rate_budget", title: "Kit call rate is too high", opened_at: opened, last_failed_at: opened)
+      other_before = other.attributes
+
+      patch_json({ cause: "ours", human_minutes: 12 })
+
+      expect(other.reload.attributes).to eq(other_before)
+    end
+```
+
+Example 12. No other incident changes.
+
+```ruby
+    it "takes a form post too: digits become an integer, an empty minutes field means absent, and it redirects to /admin" do
+      patch "/admin/incidents/#{incident.id}", params: { cause: "kit", human_minutes: "" }, headers: auth
+      expect(response).to redirect_to("/admin")
+      expect(incident.reload).to have_attributes(cause: "kit", human_minutes: nil)
+
+      patch "/admin/incidents/#{incident.id}", params: { cause: "ours", human_minutes: "45" }, headers: auth
+      expect(incident.reload).to have_attributes(cause: "ours", human_minutes: 45)
+    end
+```
+
+Example 13. A form post works: digits become an integer, an empty minutes field means absent, and the answer redirects to `/admin`.
+
+```ruby
+    it "ignores a form field outside cause and human_minutes, and refuses a form with a bad value with 422" do
+      patch "/admin/incidents/#{incident.id}", params: { cause: "ours", title: "hijack" }, headers: auth
+      expect(incident.reload).to have_attributes(cause: "ours", title: "kit.account.get changed")
+
+      patch "/admin/incidents/#{incident.id}", params: { cause: "ours", human_minutes: "twelve" }, headers: auth
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+```
+
+Example 14. A form field outside `cause` and `human_minutes` (here `title`) is ignored, and a form with a bad value gets a 422.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "the page" do
+```
+
+A group for the page.
+
+```ruby
+    it "lists incidents newest first with title, check, state, cause, minutes and note, and no evidence or email" do
+      newer = Incident.create!(check_id: "rate_budget", title: "Kit call rate is too high", note: "mail me at someone@example.org", opened_at: opened + 1.day, last_failed_at: opened + 1.day)
+      incident.update!(human_minutes: 12, cause: "ours")
+
+      get "/admin", headers: auth
+
+      expect(response).to have_http_status(:ok)
+      body = response.body
+      expect(body.index(newer.title)).to be < body.index(incident.title)
+      expect(body).to include("contract_drift", "closed", "ours", "12", "open")
+      expect(body).not_to include("endpoints", "kit.account.get\"")
+      expect(body.scan(/[\w.+-]+@[\w.-]+\.\w+/).uniq - [ "x@example.com" ]).to eq([])
+    end
+```
+
+Example 15. The page lists incidents newest first with title, check, state, cause, minutes and note. It shows no evidence, and any email in the note appears only as `x@example.com`.
+
+```ruby
+    it "has a classify form for each incident that posts to PATCH /admin/incidents/:id with a CSRF token" do
+      get "/admin", headers: auth
+
+      expect(response.body).to include("/admin/incidents/#{incident.id}")
+      expect(response.body).to include('name="_method" value="patch"')
+      expect(response.body).to include('name="cause"').and include('name="human_minutes"')
+    end
+```
+
+Example 16. Each incident has a classify form that posts a PATCH to its own URL with a hidden `_method` field and `cause` and `human_minutes` inputs.
+
+```ruby
+    it "starts the cause menu on a blank choose-a-cause option for a pending incident, so one click cannot classify it" do
+      get "/admin", headers: auth
+
+      menu = response.body[/<select[^>]*id="cause_#{incident.id}".*?<\/select>/m]
+      expect(menu).to match(/<option[^>]*value=""[^>]*>Choose a cause<\/option>/)
+      expect(menu).not_to match(/selected/)
+    end
+```
+
+Example 17. For a pending incident the cause menu starts on the blank "Choose a cause" option and nothing is selected, so one click on Save cannot classify it.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/support/canary_helpers.rb
+<!-- sha: 2f227b95aaf0 -->
+
+Helpers for the canary specs: the five Kit GET endpoints stubbed with their real fixtures, the endpoint list with endpoint 6030, a drifted account body, and `with_env`, which sets environment variables for one block and restores them. A support file is loaded by `rails_helper` and is not a spec itself.
+
+```ruby
+# Helpers for the canary specs: the five Kit GET endpoints with their real fixtures, as WebMock stubs.
+# Kit is only ever stubbed with a body from fixtures/external/kit/ (or one derived from it in the spec).
+```
+
+A comment: Kit is only ever stubbed with a body from `fixtures/external/kit/`, or one derived from it in the spec.
+
+```ruby
+module CanaryHelpers
+```
+
+`module CanaryHelpers` is a bag of methods that RSpec mixes into every example (see the last line).
+
+```ruby
+  TOKEN = "tok_SPEC_ONLY_abc123".freeze
+```
+
+`TOKEN` is a fake token used only in specs.
+
+```ruby
+  ENDPOINTS = {
+    "kit.account.get" => [ "https://api.kit.com/v4/account", "account_get" ],
+    "kit.subscribers.list" => [ "https://api.kit.com/v4/subscribers", "subscribers_list" ],
+    "kit.subscribers.list_total" => [ "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1", "subscribers_list.total_count" ],
+    "kit.tags.list" => [ "https://api.kit.com/v4/tags", "tags_list" ],
+    "kit.webhook_endpoints.list" => [ "https://api.kit.com/v4/webhook_endpoints", "webhook_endpoints_list" ]
+  }.freeze
+```
+
+`ENDPOINTS` maps each endpoint id to its URL and the fixture file that holds a real answer.
+
+```ruby
+  def spec_client
+    Kit::Client.new(access_token: TOKEN, logger: Logger.new(nil))
+  end
+```
+
+`spec_client` builds a Kit client with the fake token and a logger that writes nowhere.
+
+```ruby
+  # Stubs every GET endpoint with its real fixture. overrides is { endpoint id => { status:, body:, headers: } or :timeout }.
+  def stub_kit_gets(overrides = {})
+    ENDPOINTS.each do |id, (url, fixture)|
+      stub_kit_get(id, overrides.fetch(id) { { status: 200, body: kit_body(fixture) } })
+    end
+  end
+```
+
+`stub_kit_gets` stubs every endpoint with its real fixture, unless a spec overrides one. `fetch(id) { default }` takes the override or runs the block.
+
+```ruby
+  def stub_kit_get(id, response)
+    url = ENDPOINTS.fetch(id).first
+    stub = stub_request(:get, url)
+    return stub.to_timeout if response == :timeout
+
+    stub.to_return(status: response[:status], body: response[:body].is_a?(String) ? response[:body] : response[:body].to_json, headers: response[:headers] || {})
+  end
+```
+
+`stub_kit_get` makes one WebMock stub. `:timeout` makes it time out, otherwise it answers the given status, body (turned into JSON when it is not text) and headers.
+
+```ruby
+  # The real create-endpoint capture holds endpoint 6030 (the real list capture is empty: it was taken before the
+  # endpoint existed). This is the list body Kit would send with that endpoint in it.
+  def webhook_endpoints_body(status: "active", id: 6030)
+    endpoint = kit_body("webhook_endpoints_create").fetch("webhook_endpoint").slice("id", "url", "events", "status")
+    { "webhook_endpoints" => [ endpoint.merge("id" => id, "status" => status) ], "pagination" => kit_body("webhook_endpoints_list").fetch("pagination") }
+  end
+```
+
+`webhook_endpoints_body` builds the list body Kit would send with endpoint 6030 in it. The real list capture is empty because it was taken before the endpoint existed, so the endpoint is taken from the real create capture.
+
+```ruby
+  def drifted_account_body
+    body = kit_body("account_get").deep_dup
+    body["account"]["plan"]["trial"] = body["account"]["plan"].delete("on_trial")
+    body
+  end
+```
+
+`drifted_account_body` copies the real account body (`deep_dup`) and renames `plan.on_trial` to `plan.trial`, the drift the specs use.
+
+```ruby
+  # Runs a block with some ENV values set and puts every one of them back afterwards. nil removes the variable.
+  def with_env(values)
+    saved = values.keys.to_h { |key| [ key, ENV.key?(key) ? ENV[key] : :absent ] }
+    values.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+    yield
+  ensure
+    saved.each { |key, value| value == :absent ? ENV.delete(key) : ENV[key] = value }
+  end
+```
+
+`with_env` sets environment variables for one block and puts each back afterwards (`ensure` runs even on an error). `nil` removes the variable. It exists so a spec never leaves `ENV` changed for the next one.
+
+```ruby
+end
+```
+
+`end` closes the module.
+
+```ruby
+RSpec.configure { |config| config.include CanaryHelpers }
+```
+
+`RSpec.configure` mixes the helpers into every example.
+
+### src/spec/support/incident_histories.rb
+<!-- sha: e87b669dc97b -->
+
+The generator of incident histories used by the recorder's property test. It uses a random generator passed in (`Random.new(1)`), never the global one, so a failing history can be replayed.
+
+```ruby
+# A generator of incident histories, for property specs (AC-050 now; Slice 5 reuses it for the counter table).
+# It only makes data: a list of steps. What the steps should do is predicted by a reference model in the spec
+# that uses it, and that model shares no code with the recorder.
+#
+#   steps = IncidentHistories.generate(Random.new(1))
+#   steps.first  # => { check_id: "token_health", op: :fail, minutes: 37, cause: nil }
+#
+# op is :pass, :fail, :error or :classify. For :classify, cause is "kit", "ours" or "infra" and which incident
+# gets it is chosen by the spec from the incidents that exist (pick is a number in 0...1 to index with).
+```
+
+A comment: the generator only makes data (a list of steps). What the steps should do is predicted by a reference model in the spec that uses it, and that model shares no code with the recorder, so a bug cannot hide on both sides.
+
+```ruby
+module IncidentHistories
+```
+
+`module IncidentHistories`.
+
+```ruby
+  CHECK_IDS = %w[contract_drift token_health rate_budget].freeze
+  OPS = %i[pass fail error classify].freeze
+  CAUSES = %w[kit ours infra].freeze
+```
+
+Three constants: the check ids, the four kinds of step and the causes.
+
+```ruby
+  def self.generate(rng, max_steps: 40)
+```
+
+`generate` takes the random generator and a maximum number of steps.
+
+```ruby
+    ids = CHECK_IDS.sample(rng.rand(1..3), random: rng)
+```
+
+It picks one to three check ids with `sample`, passing `random: rng` so the choice is repeatable.
+
+```ruby
+    Array.new(rng.rand(1..max_steps)) do
+      op = OPS.sample(random: rng)
+      step = { check_id: ids.sample(random: rng), op: op, minutes: rng.rand(1..1440), cause: nil, pick: rng.rand }
+      step[:cause] = CAUSES.sample(random: rng) if op == :classify
+      step
+    end
+  end
+```
+
+It builds a list of one up to `max_steps` steps. Each step has a check id, a kind, the minutes to move the clock (1 to 1440), a cause and `pick`, a number below 1 that the spec uses to choose which existing incident to classify. A `classify` step gets a random cause.
+
+```ruby
+end
+```
+
+`end` closes the module.
+
+### src/spec/tasks/canary_rake_spec.rb
+<!-- sha: f5108db822ed -->
+
+Tests for the canary rake tasks (section 1.2, resolution 13): they run checks in manifest order, print one line each and never print evidence, tokens or emails. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+require "rake"
+```
+
+Loads Rake, the task runner.
+
+```ruby
+# CON-days-since-003 section 1.2 and sprint review resolution 13: the canary tasks run checks inline, in manifest
+# order, print one line per check and never print evidence, tokens or emails.
+```
+
+A comment: the tasks run checks inline, in manifest order, print one line per check and print no evidence, token or email.
+
+```ruby
+RSpec.describe "canary rake tasks" do
+```
+
+The group is about the tasks, not a class.
+
+```ruby
+  before(:all) do
+    Rails.application.load_tasks unless Rake::Task.task_defined?("canary:run_all")
+  end
+```
+
+Once before all examples, the tasks are loaded if they are not yet.
+
+```ruby
+  let(:six_ids) { Canary::Manifest.checks.map(&:id) }
+```
+
+The six ids from the manifest.
+
+```ruby
+  let(:env) { { "KIT_WEBHOOK_ENDPOINT_ID" => "6030", "CANARY_EMAIL_TEMPLATE" => nil, "PUBLIC_BASE_URL" => nil } }
+```
+
+An environment with the endpoint id set and the template and base URL unset, like development.
+
+```ruby
+  before do
+    allow(Canary::KitAccess).to receive(:client).and_return(spec_client)
+    stub_kit_gets
+    stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 200, body: webhook_endpoints_body.to_json)
+  end
+```
+
+Before each example the Kit access seam answers with the spec client, every GET endpoint is stubbed, and the endpoint list gets a realistic body.
+
+```ruby
+  def invoke(name, *args)
+    task = Rake::Task[name]
+    task.reenable
+    task.invoke(*args)
+  end
+```
+
+`invoke` finds a task, makes it runnable again (`reenable`) and runs it.
+
+```ruby
+  def stdout_of(name, *args)
+    output = StringIO.new
+    original = $stdout
+    $stdout = output
+    with_env(env) { invoke(name, *args) }
+    output.string
+  ensure
+    $stdout = original
+  end
+```
+
+`stdout_of` swaps `$stdout` for a buffer, runs the task with the environment set, and returns what was printed. `ensure` puts the real `$stdout` back even on an error.
+
+```ruby
+  it "runs the six checks in manifest order, writes six CheckRun rows and prints six lines" do
+    printed = stdout_of("canary:run_all")
+
+    expect(CheckRun.order(:id).pluck(:check_id)).to eq(six_ids)
+    lines = printed.lines
+    expect(lines.size).to eq(6)
+    expect(lines.map { |line| line.split.first }).to eq(six_ids)
+    expect(lines.map { |line| line.split[1] }).to all(satisfy { |status| %w[pass fail error].include?(status) })
+  end
+```
+
+Example 1. `canary:run_all` writes six `CheckRun` rows in manifest order and prints six lines, each starting with the id, with a status of `pass`, `fail` or `error`.
+
+```ruby
+  it "prints the status, the duration and the incident id, and no evidence, token or email" do
+    printed = stdout_of("canary:run_all")
+
+    drift = printed.lines.first
+    expect(drift).to match(/\Acontract_drift\s+pass\s+\d+ms\s*\z/)
+    token = printed.lines.find { |line| line.start_with?("token_health") }
+    expect(token).to match(/error\s+\d+ms\s+incident #{Incident.find_by!(check_id: "token_health").id}\b/)
+    expect(printed).not_to include(CanaryHelpers::TOKEN, "@", "endpoints", "{")
+  end
+```
+
+Example 2. The first line is the check, `pass` and a duration. The `token_health` line is an error with a duration and its incident id. The output holds no token, no `@`, no `endpoints` and no `{`.
+
+```ruby
+  it "reports the round trip as an error 'not configured here' in development, and creates no subscriber" do
+    stdout_of("canary:run", "webhook_round_trip")
+
+    run = CheckRun.find_by!(check_id: "webhook_round_trip")
+    expect(run.status).to eq("error")
+    expect(run.evidence).to include("reason" => "not configured here", "setting" => "CANARY_EMAIL_TEMPLATE")
+    expect(a_request(:post, "https://api.kit.com/v4/subscribers")).not_to have_been_made
+  end
+```
+
+Example 3. The round trip is an error 'not configured here' when the template is unset, and no subscriber is created.
+
+```ruby
+  it "runs one check with canary:run[id]" do
+    stdout_of("canary:run", "contract_drift")
+
+    expect(CheckRun.pluck(:check_id)).to eq([ "contract_drift" ])
+  end
+```
+
+Example 4. `canary:run[contract_drift]` runs only that check.
+
+```ruby
+  it "exits 1 listing the six ids for an unknown id, and runs nothing" do
+    expect do
+      expect { stdout_of("canary:run", "nope") }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+    end.to output(/nope.*#{six_ids.join(', ')}/m).to_stderr
+
+    expect(CheckRun.count).to eq(0)
+  end
+```
+
+Example 5. An unknown id exits with status 1 and prints the id and the six valid ids to stderr. Nothing runs.
+
+```ruby
+  it "exits 0 even when a check ends in error (a failing check is a result, not a task failure)" do
+    expect { stdout_of("canary:run_all") }.not_to raise_error
+  end
+```
+
+Example 6. The task exits 0 even when a check ends in error: a failing check is a result, not a task failure.
+
+```ruby
+  it "writes config/recurring.yml from the manifest" do
+    path = Rails.root.join("config/recurring.yml")
+    original = path.binread
+    stdout = stdout_of("canary:write_recurring")
+
+    expect(stdout).to match(/wrote config\/recurring.yml \(6 scheduled checks\)/)
+    expect(path.binread).to eq(Canary::Manifest.recurring_yaml)
+    expect(path.binread).to eq(original)
+  end
+```
+
+Example 7. `canary:write_recurring` prints how many scheduled checks it wrote, and the file equals what the manifest generates (and what was there before).
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/canary/checks/error_states_spec.rb
+<!-- sha: 23f97cc57d61 -->
+
+Tests for error states (AC-044): when Kit answers 429, 503 or not at all, a check records an error, never a pass and never nothing, with only a status, our own class name and a short reason. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# AC-044 (QA-06, CON-days-since-003 section 1.1, sprint review resolution 6): when Kit answers 429, 5xx or does not
+# answer, a check records an error, never a pass and never nothing. Part A covers contract_drift and
+# webhook_round_trip. token_health is Part B and is not exercised here.
+```
+
+A comment (AC-044): when Kit answers 429 or 5xx, or does not answer, a check records an error, never a pass and never nothing. Part A covers `contract_drift` and `webhook_round_trip`. `token_health` is Part B and is not exercised here.
+
+```ruby
+# "The board shows error" is Slice 5; here the data the board will read is asserted: one CheckRun per run, status error.
+```
+
+A comment: the board is Slice 5, so here the data the board will read is checked: one `CheckRun` per run, status `error`.
+
+```ruby
+RSpec.describe "Error states of the canary checks" do
+```
+
+A plain `describe` with a text, not a class.
+
+```ruby
+  let(:client) { spec_client }
+  let(:env) { { "KIT_WEBHOOK_ENDPOINT_ID" => "6030", "CANARY_EMAIL_TEMPLATE" => "canary+{n}@example.com" } }
+  let(:now) { Time.utc(2026, 12, 2, 3, 0, 0) }
+```
+
+The spec client, the environment and a fixed time.
+
+```ruby
+  before { allow(Canary::KitAccess).to receive(:client).and_return(client) }
+```
+
+Before each example the Kit access seam answers with the spec client.
+
+```ruby
+  around { |example| travel_to(now) { with_env(env) { example.run } } }
+```
+
+Every example runs at that time with the environment set.
+
+```ruby
+  # Every way Kit can fail to answer properly, with the evidence each must leave.
+```
+
+A comment for the table of failures.
+
+```ruby
+  failures = {
+    "429 without Retry-After" => [ { status: 429, body: "" }, 429, "rate_limited" ],
+    "429 with Retry-After" => [ { status: 429, body: "", headers: { "Retry-After" => "30" } }, 429, "rate_limited" ],
+    "503" => [ { status: 503, body: "" }, 503, "unavailable" ],
+    "timeout" => [ :timeout, nil, "timeout" ]
+  }.freeze
+```
+
+`failures` has four ways Kit can fail to answer: 429 with and without `Retry-After`, 503, and a timeout. Each has the response, the expected status and the expected reason. The timeout row expects reason `timeout` (the check reads the exception class, not its text).
+
+```ruby
+  def drift_failing(response)
+    stub_kit_gets("kit.tags.list" => response == :timeout ? :timeout : response)
+  end
+```
+
+`drift_failing` makes one endpoint (tags) fail in the given way.
+
+```ruby
+  def run(check_id) = RunCheckJob.perform_now(check_id)
+```
+
+`run` runs a check through `RunCheckJob`.
+
+```ruby
+  describe "contract_drift" do
+```
+
+A group for `contract_drift`.
+
+```ruby
+    failures.each do |name, (response, http_status, reason)|
+```
+
+A loop over the four failures.
+
+```ruby
+      it "records #{name} on one endpoint as an error, with a CheckRun and one incident" do
+        drift_failing(response)
+
+        check_run = run("contract_drift")
+
+        expect(check_run.status).to eq("error")
+        tags = check_run.evidence["endpoints"].find { |e| e["id"] == "kit.tags.list" }
+        expect(tags).to include("result" => "error", "http_status" => http_status, "reason" => reason)
+        expect(CheckRun.where(check_id: "contract_drift").count).to eq(1)
+        expect(Incident.open_now.where(check_id: "contract_drift").count).to eq(1)
+      end
+    end
+```
+
+Example 1 (four times). Each way is recorded as an error with its status and reason on the tags endpoint, exactly one `CheckRun`, and exactly one open incident.
+
+```ruby
+    it "makes one request per endpoint on a 503 and does not retry (resolution 6)" do
+      drift_failing({ status: 503, body: "" })
+
+      run("contract_drift")
+
+      expect(a_request(:get, "https://api.kit.com/v4/tags")).to have_been_made.once
+      expect(a_request(:get, "https://api.kit.com/v4/account")).to have_been_made.once
+    end
+```
+
+Example 2. A 503 gives one request per endpoint and no retry.
+
+```ruby
+    it "does not wait for Retry-After, so a 429 with a long Retry-After ends the run quickly" do
+      drift_failing({ status: 429, body: "", headers: { "Retry-After" => "3600" } })
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      run("contract_drift")
+
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+    end
+```
+
+Example 3. A 429 with `Retry-After: 3600` ends the run in under five seconds: the check never waits for it.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "webhook_round_trip" do
+```
+
+A group for `webhook_round_trip`.
+
+```ruby
+    failures.each do |name, (response, http_status, reason)|
+```
+
+A loop over the four failures.
+
+```ruby
+      it "records #{name} on the endpoint list as an error" do
+        stub = stub_request(:get, "https://api.kit.com/v4/webhook_endpoints")
+        response == :timeout ? stub.to_raise(Faraday::TimeoutError) : stub.to_return(status: response[:status], body: "", headers: response[:headers] || {})
+
+        check_run = run("webhook_round_trip")
+
+        expect(check_run.status).to eq("error")
+        expect(check_run.evidence).to include("reason" => response == :timeout ? "timeout" : reason)
+        expect(check_run.evidence["http_status"]).to eq(http_status)
+        expect(Incident.open_now.where(check_id: "webhook_round_trip").count).to eq(1)
+      end
+```
+
+Example 4 (four times). Each failure on the endpoint list is an error with the right reason (and `timeout` for the timeout) and one open incident.
+
+```ruby
+      it "records #{name} on the subscriber create as an error" do
+        stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 200, body: webhook_endpoints_body.to_json)
+        stub = stub_request(:post, "https://api.kit.com/v4/subscribers")
+        response == :timeout ? stub.to_raise(Faraday::TimeoutError) : stub.to_return(status: response[:status], body: "", headers: response[:headers] || {})
+
+        check_run = run("webhook_round_trip")
+
+        expect(check_run.status).to eq("error")
+        expect(check_run.evidence["http_status"]).to eq(http_status)
+        expect(Incident.open_now.where(check_id: "webhook_round_trip").count).to eq(1)
+      end
+```
+
+Example 5 (four times). Each failure on the subscriber create is an error with the right status and one open incident.
+
+```ruby
+    end
+```
+
+`end` closes the loop.
+
+```ruby
+    it "makes one request on a 503 of the endpoint list and does not retry" do
+      stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 503, body: "")
+
+      run("webhook_round_trip")
+
+      expect(a_request(:get, "https://api.kit.com/v4/webhook_endpoints")).to have_been_made.once
+    end
+```
+
+Example 6. A 503 on the endpoint list is requested once, with no retry.
+
+```ruby
+    it "makes a 422 on the create a fail with a reason code and no Kit message, one incident" do
+      stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 200, body: webhook_endpoints_body.to_json)
+      stub_request(:post, "https://api.kit.com/v4/subscribers").to_return(status: 422, body: kit_body("subscribers_create.422").to_json)
+
+      check_run = run("webhook_round_trip")
+
+      expect(check_run.status).to eq("fail")
+      expect(check_run.evidence).to include("failure" => "rejected", "http_status" => 422)
+      expect(check_run.evidence.keys).not_to include("message")
+      expect(Incident.open_now.where(check_id: "webhook_round_trip").count).to eq(1)
+    end
+```
+
+Example 7. A 422 on the create is a `fail` with the reason `rejected` and status 422, no `message` key, and one incident.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+  describe "across every cell" do
+```
+
+A group across every cell.
+
+```ruby
+    it "never gives a pass, never a missing CheckRun, and never a second incident for a repeated error" do
+      drift_failing({ status: 503, body: "" })
+
+      3.times do
+        run("contract_drift")
+        travel 1.hour
+      end
+
+      expect(CheckRun.where(check_id: "contract_drift").pluck(:status)).to eq(%w[error error error])
+      expect(Incident.where(check_id: "contract_drift").count).to eq(1)
+    end
+```
+
+Example 8. Three runs with a 503 give three errors (never a pass) and one incident only.
+
+```ruby
+    it "keeps only the status, our own class name and a short reason: no header, token, Kit message or body" do
+      stub_kit_gets("kit.tags.list" => { status: 503, body: "internal detail bearer #{CanaryHelpers::TOKEN} owner@example.org" })
+
+      check_run = run("contract_drift")
+
+      text = [ check_run.evidence, Incident.pluck(:evidence, :note, :title) ].to_json
+      expect(text).not_to include(CanaryHelpers::TOKEN, "internal detail", "owner@example.org", "Authorization", "Bearer")
+    end
+```
+
+Example 9. A 503 whose body holds the token, an email and detail text leaves none of them in the evidence, the incident evidence, note or title, and no `Authorization` or `Bearer` text.
+
+```ruby
+    it "records an unbuilt check (Part B) as an error, so a never-built check never looks like a pass" do
+      check_run = run("token_health")
+
+      expect(check_run.status).to eq("error")
+    end
+```
+
+Example 10. A check that is not built yet (`token_health`) is recorded as an error, so it never looks like a pass.
+
+```ruby
+  end
+```
+
+`end` closes the group.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+**Slice 5 additions.** A board group was added for the last clause of AC-044: every Kit failure shows as `error` on the board.
+
+```ruby
+  # AC-044's last clause: the board shows error, never pass and never blank. The cells are the same Kit failures as
+  # above, run for real through RunCheckJob. The token_health cells are Part B and are not here.
+  describe "on the public board", type: :request do
+    failures.each do |name, (kit_answer, _http_status, _reason)|
+      it "shows error for contract_drift and for webhook_round_trip after #{name}, on the page and in the JSON, and not run yet for the rest" do
+        drift_failing(kit_answer)
+        endpoints = stub_request(:get, "https://api.kit.com/v4/webhook_endpoints")
+        kit_answer == :timeout ? endpoints.to_raise(Faraday::TimeoutError) : endpoints.to_return(status: kit_answer[:status], body: "", headers: kit_answer[:headers] || {})
+        run("contract_drift")
+        run("webhook_round_trip")
+
+        get "/"
+        words = board_page.css("li.check").to_h { |li| [ li["data-check-id"], li.at_css(".check-status").text.strip ] }
+        get "/incidents.json"
+        statuses = board_json.fetch("checks").to_h { |c| [ c["id"], c["status"] ] }
+
+        expect(words).to include("contract_drift" => "error", "webhook_round_trip" => "error")
+        expect(statuses).to include("contract_drift" => "error", "webhook_round_trip" => "error")
+        expect(words.values_at("signature_replay", "token_health", "milestone_correctness", "rate_budget")).to eq([ "not run yet" ] * 4)
+        expect(statuses.values_at("signature_replay", "token_health", "milestone_correctness", "rate_budget")).to eq([ "never_run" ] * 4)
+        expect(words.values).not_to include("pass")
+        expect(words.values).not_to include("")
+      end
+    end
+  end
+```
+
+The comment says the cells are the same Kit failures as in the groups above, run for real through `RunCheckJob`. `failures.each do |name, (kit_answer, _http_status, _reason)|` loops over a hash of failure cases: the block parameters unpack each pair, and the leading underscore marks values this group does not use. Each pass of the loop makes one example named after the failure, so a new cell in `failures` is covered at once. `drift_failing(kit_answer)` makes the contract-drift check see a bad answer. `stub_request(:get, ".../webhook_endpoints")` is WebMock's way to fake a URL, and the next line either raises a timeout (`to_raise`) or returns the status, an empty body and the headers (`to_return`). `run("contract_drift")` and `run("webhook_round_trip")` run the two checks. Then `get "/"` and `board_page.css("li.check").to_h { |li| [id, status text] }` builds a hash of check id to the word on the page. The same is done for `/incidents.json` with `to_h` over the `checks` array, using the stored status. The `expect` lines: both Kit checks say `error` in both places, the other four say "not run yet" (page) and `never_run` (JSON), and no row says `pass` or is empty. This is what "never pass and never blank" means.
+
+### src/spec/requests/admin_rate_limit_spec.rb
+<!-- sha: 24896d87b3c8 -->
+
+Tests for the admin rate limit (review fix 6): ten requests a minute per address, counted before the password check, in the controller's own cache store. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+
+```ruby
+require "rails_helper"
+```
+
+Loads the Rails test setup.
+
+```ruby
+# Review fix 6: /admin is behind one shared password, so guessing it must be slow. Ten requests a minute per
+# address, counted before the password is checked (a flood of wrong guesses is what is being slowed down).
+# The test environment gives controllers a memory store (a null store never counts), which rails_helper empties
+# before every example.
+```
+
+A comment: `/admin` is behind one shared password, so guessing it must be slow. Ten requests a minute per address are allowed, counted before the password is checked. The test environment gives controllers a memory store (a null store never counts), and `rails_helper` empties it before each example.
+
+```ruby
+RSpec.describe "Admin rate limit", type: :request do
+```
+
+A request spec for the limit.
+
+```ruby
+  let(:good) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "spec-admin-pw") } }
+  let(:bad) { { "Authorization" => ActionController::HttpAuthentication::Basic.encode_credentials("admin", "nope") } }
+```
+
+Two headers: the right password and a wrong one.
+
+```ruby
+  around { |example| with_env("ADMIN_PASSWORD" => "spec-admin-pw") { travel_to(Time.utc(2026, 12, 2, 3, 0, 0)) { example.run } } }
+```
+
+Every example sets `ADMIN_PASSWORD` and freezes the clock at a fixed time.
+
+```ruby
+  it "answers 401 to ten wrong guesses in a minute, then 429 to the eleventh, even with the right password" do
+    statuses = Array.new(10) { get("/admin", headers: bad) && response.status }
+    expect(statuses).to all(eq(401))
+
+    get "/admin", headers: good
+    expect(response).to have_http_status(:too_many_requests)
+  end
+```
+
+Example 1. Ten wrong guesses all answer 401. The eleventh request answers 429 even with the right password.
+
+```ruby
+  it "counts the owner's own PATCH requests in the same window" do
+    10.times { get "/admin", headers: good }
+    expect(response).to have_http_status(:ok)
+
+    patch "/admin/incidents/1", params: { cause: "ours" }.to_json, headers: good.merge("Content-Type" => "application/json")
+    expect(response).to have_http_status(:too_many_requests)
+  end
+```
+
+Example 2. Ten GETs and then a PATCH: the owner's own PATCH counts in the same window, so it is answered 429.
+
+```ruby
+  it "lets requests through again once the minute has passed" do
+    11.times { get "/admin", headers: bad }
+    expect(response).to have_http_status(:too_many_requests)
+
+    travel 61.seconds
+    get "/admin", headers: good
+    expect(response).to have_http_status(:ok)
+  end
+```
+
+Example 3. After eleven requests the answer is 429, then 61 seconds later the right password works again.
+
+```ruby
+  it "does not count the webhook or the health check" do
+    15.times { get "/up" }
+    expect(response).to have_http_status(:ok)
+    get "/admin", headers: good
+    expect(response).to have_http_status(:ok)
+  end
+```
+
+Example 4. The health check `/up` is not counted: fifteen calls to it do not stop `/admin`.
+
+```ruby
+end
+```
+
+`end` closes the describe block.
+
+### src/spec/support/board_helpers.rb
+<!-- sha: 5dd5a23ffefe -->
+
+Shared helpers for the board specs: plain rows that look like an `Incident` and a `CheckRun` but touch no database, the contract schemas loaded once, and the one time format the contract shows. A module of helpers is mixed into every example with `RSpec.configure { |c| c.include ... }`. See [RSpec](../02-rails.md#rspec).
+
+```ruby
+require "json_schemer"
+
+# Shared by the board specs (Slice 5): plain rows that look like an Incident and a CheckRun but touch no database,
+# the three contract schemas loaded once, and the one time pattern CON-days-since-003 section 1 shows.
+module BoardHelpers
+  # Answers every reader Board::Summary asks an incident for. state and ttf_minutes are worked out the way
+  # Incident works them out, so a spec row and a stored row behave the same.
+  IncidentRow = Struct.new(
+    :id, :check_id, :title, :cause, :opened_at, :closed_at, :human_minutes, :found_while_building,
+    :note, :github_issue_url, :evidence, keyword_init: true
+  ) do
+    def state = closed_at ? "closed" : "open"
+    def ttf_minutes = closed_at && ((closed_at - opened_at) / 60).floor
+  end
+```
+
+`Struct.new(..., keyword_init: true)` makes a small class with named fields, like a Python dataclass. `IncidentRow` answers every reader `Board::Summary` asks an incident for. `state` and `ttf_minutes` are worked out the same way the real `Incident` works them out (whole minutes, rounded down), so a spec row and a stored row behave alike.
+
+```ruby
+  RunRow = Struct.new(:check_id, :status, :ran_at, :duration_ms, keyword_init: true)
+  CheckRow = Struct.new(:id, :priority, keyword_init: true)
+
+  # The six checks of the shipped manifest, as plain rows, in manifest order.
+  MANIFEST_ORDER = [
+    [ "contract_drift", "must" ], [ "webhook_round_trip", "must" ], [ "signature_replay", "must" ],
+    [ "token_health", "must" ], [ "milestone_correctness", "must" ], [ "rate_budget", "should" ]
+  ].freeze
+
+  # CON-days-since-003 section 1: ISO-8601 UTC, whole seconds, a Z suffix.
+  TIME_FORMAT = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/
+```
+
+`RunRow` and `CheckRow` stand in for a `CheckRun` and a manifest check. `MANIFEST_ORDER` lists the six checks in manifest order with their priorities. `TIME_FORMAT` is the time shape CON-003 section 1 shows: whole seconds and a `Z`. It is the only guard against Rails' millisecond format, because the schema does not constrain the time strings.
+
+```ruby
+  def board_checks
+    MANIFEST_ORDER.map { |id, priority| CheckRow.new(id: id, priority: priority) }
+  end
+
+  def board_incident(id:, cause:, opened_at:, closed_at: nil, **rest)
+    IncidentRow.new(
+      id: id, check_id: "token_health", title: "Incident #{id}", cause: cause, opened_at: opened_at, closed_at: closed_at,
+      human_minutes: nil, found_while_building: false, note: "note #{id}", github_issue_url: nil, evidence: {}, **rest
+    )
+  end
+
+  def build_summary(now:, launch_date: Date.new(2026, 11, 30), incidents: [], checks: board_checks, latest_runs: {}, connection: nil)
+    Board::Summary.new(now: now, launch_date: launch_date, checks: checks, incidents: incidents, latest_runs: latest_runs, connection: connection)
+  end
+```
+
+`board_checks` builds the six rows. `board_incident` builds an incident row with plain defaults, and callers override what they care about (`**rest` passes extra keywords on). `build_summary` calls `Board::Summary.new` with defaults, so a spec names only what matters.
+
+```ruby
+  def self.schema(name)
+    @schemas ||= {}
+    @schemas[name] ||= JSONSchemer.schema(Rails.root.join("config/contracts/#{name}.schema.json"))
+  end
+
+  def board_json_problems(body) = BoardHelpers.schema("board_json").validate(body).map { |e| "#{e['data_pointer']}: #{e['error']}" }
+  def incident_problems(item) = BoardHelpers.schema("incident").validate(item).map { |e| "#{e['data_pointer']}: #{e['error']}" }
+end
+
+RSpec.configure { |config| config.include BoardHelpers }
+```
+
+Loads a contract schema from `config/contracts/` once and keeps it (`||=`), compiled with `json_schemer`. `board_json_problems` and `incident_problems` return a list of readable problems, so a failing spec says where the body is wrong. The last line mixes the module into every example group.
+
+### src/spec/support/board_requests.rb
+<!-- sha: 10158ee4c898 -->
+
+Helpers for the board request specs: rows made straight in the database, and the page read back as a document. The checks are never run through Kit here. The rows are built.
+
+```ruby
+require "nokogiri"
+
+# Helpers for the board request specs (Slice 5): incidents and check runs made straight in the database, and the
+# page read back as a document. Never used for a check run through Kit: the rows are built, not fetched.
+module BoardRequests
+  NOW = Time.utc(2026, 12, 3, 10, 0, 0)
+```
+
+`Nokogiri` is the HTML parser Rails already uses. `NOW` is the one frozen moment the board specs use (3 Dec 2026, 10:00 UTC), so days are always the same numbers.
+
+```ruby
+  def make_open_incident(check_id: "contract_drift", cause: nil, opened_at: NOW - 2.hours, **rest)
+    Incident.create!(check_id: check_id, title: "#{check_id} drifted", note: "#{check_id} failed.", cause: cause,
+                     opened_at: opened_at, last_failed_at: opened_at, **rest)
+  end
+
+  def make_closed_incident(check_id: "webhook_round_trip", cause: "kit", opened_at: NOW - 5.hours, closed_at: NOW - 4.hours, **rest)
+    Incident.create!({ check_id: check_id, title: "#{check_id} was down", note: "#{check_id} failed.", cause: cause,
+                       opened_at: opened_at, closed_at: closed_at, last_failed_at: opened_at }.merge(rest))
+  end
+```
+
+`make_open_incident` and `make_closed_incident` save an `Incident` the way the app would (so `before_save` masking runs). The defaults give a valid row, and callers override what they test.
+
+```ruby
+  def make_run(check_id, status: "pass", ran_at: NOW - 1.hour, duration_ms: 45)
+    CheckRun.create!(check_id: check_id, status: status, ran_at: ran_at, duration_ms: duration_ms)
+  end
+
+  def load_seeds = load(Rails.root.join("db/seeds.rb"))
+
+  def board_page = Nokogiri::HTML(response.body)
+  def board_json = JSON.parse(response.body)
+end
+
+RSpec.configure { |config| config.include BoardRequests, type: :request }
+```
+
+`make_run` saves a `CheckRun`. `load_seeds` runs `db/seeds.rb`, the one place seed content comes from. `board_page` parses the last response as HTML and `board_json` as JSON. The module is mixed into request specs only (`type: :request`).
+
+### src/spec/services/board/summary_spec.rb
+<!-- sha: 44236fc623ad -->
+
+The specs for `Board::Summary`: every row of the counter table (CON-003 section 2.3, QA-08, invariant I-06), the check rows, the month block, the timeline, the connection, and three property specs. Plain examples and property examples build the summary from rows in memory. Only the last group uses the database. See [property specs](../05-aeom.md#property-specs).
+
+```ruby
+require "rails_helper"
+
+# CON-days-since-003 section 2.3 (the counter table C-1 to C-5), AS QA-08, invariant I-06. Board::Summary is pure:
+# the plain examples and the property examples build it from rows in memory. Only the last group uses the database.
+RSpec.describe Board::Summary do
+  def t(text) = Time.iso8601(text)
+
+  let(:launch) { Date.new(2026, 11, 30) }
+  let(:now) { t("2026-12-03T10:00:00Z") }
+
+  def summary(incidents: [], now: self.now, launch_date: launch, **rest)
+    build_summary(now: now, launch_date: launch_date, incidents: incidents, **rest)
+  end
+
+  def kit_closed(id, closed) = board_incident(id: id, cause: "kit", opened_at: closed - 20.minutes, closed_at: closed)
+  def ours_closed(id, closed, cause: "ours") = board_incident(id: id, cause: cause, opened_at: closed - 20.minutes, closed_at: closed)
+  def open_one(id, cause) = board_incident(id: id, cause: cause, opened_at: t("2026-12-03T08:00:00Z"))
+```
+
+The helpers. `t` reads an ISO time. `summary` builds a summary with defaults, so each example names only what it changes. `kit_closed`, `ours_closed` and `open_one` build the three kinds of row the table talks about.
+
+```ruby
+  # A row-by-row reading of section 2.3 that shares no code with Board::Summary.
+  def oracle(incidents, launch, at)
+    %w[kit ours].to_h do |sign|
+      mine = ->(cause) { sign == "kit" ? cause == "kit" : %w[ours infra].include?(cause) }
+      closed_mine = incidents.select { |i| i.closed_at && mine.(i.cause) }
+      reset = closed_mine.map(&:closed_at).max || Time.utc(launch.year, launch.month, launch.day)
+      unclassified_open = incidents.any? { |i| i.closed_at.nil? && i.cause.nil? }
+      classified_open = incidents.any? { |i| i.closed_at.nil? && mine.(i.cause) }
+      days = [ (at.utc.to_date - reset.utc.to_date).to_i, 0 ].max
+      [ sign, [ days, unclassified_open || classified_open ? "investigating" : "ok", reset ] ]
+    end
+  end
+```
+
+The oracle: the section 2.3 table written again, row by row, in the plainest way, sharing no code with `Board::Summary`. The property specs compare the two. If both were written from the same code they would agree even when wrong.
+
+```ruby
+  describe "C-1: no incident was ever classified to the sign" do
+    it "counts both signs from the launch date at 00:00:00 UTC, and both are ok" do
+      signs = summary.signs
+
+      expect(signs.fetch(:kit)).to have_attributes(reset_at: t("2026-11-30T00:00:00Z"), days: 3, state: "ok")
+      expect(signs.fetch(:ours)).to have_attributes(reset_at: t("2026-11-30T00:00:00Z"), days: 3, state: "ok")
+    end
+  end
+```
+
+C-1: with no classified incident, both signs count from the launch date at midnight UTC.
+
+```ruby
+  describe "C-2: closed incidents classified to the sign" do
+    it "resets the Kit sign at the latest closed_at of the kit incidents, not the latest opened_at" do
+      # Incident 2 opened last but closed first: the sign follows closed_at.
+      early_close = board_incident(id: 2, cause: "kit", opened_at: t("2026-12-02T09:00:00Z"), closed_at: t("2026-12-02T09:10:00Z"))
+      late_close = board_incident(id: 1, cause: "kit", opened_at: t("2026-12-01T01:00:00Z"), closed_at: t("2026-12-02T20:00:00Z"))
+      old = kit_closed(3, t("2026-12-01T05:00:00Z"))
+
+      signs = summary(incidents: [ early_close, late_close, old ]).signs
+
+      expect(signs.fetch(:kit)).to have_attributes(reset_at: t("2026-12-02T20:00:00Z"), days: 1)
+      expect(signs.fetch(:ours)).to have_attributes(reset_at: t("2026-11-30T00:00:00Z"), days: 3)
+    end
+
+    it "lets closed ours and closed infra both feed the ours sign, the latest of either winning, and leaves Kit alone" do
+      signs = summary(incidents: [ ours_closed(1, t("2026-12-01T10:00:00Z")), ours_closed(2, t("2026-12-02T10:00:00Z"), cause: "infra") ]).signs
+      expect(signs.fetch(:ours)).to have_attributes(reset_at: t("2026-12-02T10:00:00Z"), days: 1)
+      expect(signs.fetch(:kit)).to have_attributes(reset_at: t("2026-11-30T00:00:00Z"))
+
+      later_ours = summary(incidents: [ ours_closed(1, t("2026-12-02T10:00:00Z")), ours_closed(2, t("2026-12-01T10:00:00Z"), cause: "infra") ]).signs
+      expect(later_ours.fetch(:ours).reset_at).to eq(t("2026-12-02T10:00:00Z"))
+    end
+
+    it "uses a closed_at before the launch date as it is (the seed case: the Kit sign shows 1 day on launch day)" do
+      seed = kit_closed(1, t("2026-11-29T14:15:00Z"))
+
+      signs = summary(incidents: [ seed ], now: t("2026-11-30T12:00:00Z")).signs
+
+      expect(signs.fetch(:kit)).to have_attributes(reset_at: t("2026-11-29T14:15:00Z"), days: 1)
+    end
+  end
+```
+
+C-2: the Kit sign resets at the latest `closed_at`, not the latest `opened_at` (one example opens last and closes first). Closed `ours` and `infra` both feed the ours sign. The seed case: a `closed_at` before the launch date is used as it is, so the Kit sign shows 1 day on launch day.
+
+```ruby
+  describe "C-3: an open incident with no cause" do
+    it "puts both signs on investigating without moving reset_at or days" do
+      incidents = [ kit_closed(1, t("2026-12-01T10:00:00Z")), ours_closed(2, t("2026-12-02T10:00:00Z")) ]
+      before = summary(incidents: incidents).signs
+
+      after = summary(incidents: incidents + [ open_one(3, nil) ]).signs
+
+      %i[kit ours].each do |sign|
+        expect(after.fetch(sign).state).to eq("investigating")
+        expect(after.fetch(sign).reset_at).to eq(before.fetch(sign).reset_at)
+        expect(after.fetch(sign).days).to eq(before.fetch(sign).days)
+      end
+    end
+  end
+```
+
+C-3: an open incident with no cause puts both signs on investigating and changes neither the reset time nor the days.
+
+```ruby
+  describe "C-4: an open incident classified to a sign" do
+    it "puts only the Kit sign on investigating for an open kit incident" do
+      signs = summary(incidents: [ open_one(1, "kit") ]).signs
+
+      expect(signs.fetch(:kit).state).to eq("investigating")
+      expect(signs.fetch(:ours).state).to eq("ok")
+    end
+
+    it "puts only the ours sign on investigating for an open infra incident, and for an open ours one" do
+      %w[infra ours].each do |cause|
+        signs = summary(incidents: [ open_one(1, cause) ]).signs
+
+        expect(signs.fetch(:ours).state).to eq("investigating"), cause
+        expect(signs.fetch(:kit).state).to eq("ok"), cause
+      end
+    end
+  end
+```
+
+C-4: an open Kit incident touches only the Kit sign. An open `infra` or `ours` incident touches only ours.
+
+```ruby
+  describe "C-3 and C-4 together, and an open incident that closes" do
+    it "keeps both signs investigating when an unclassified one and a classified one are open" do
+      signs = summary(incidents: [ open_one(1, nil), open_one(2, "kit") ]).signs
+
+      expect(signs.values.map(&:state)).to eq(%w[investigating investigating])
+    end
+
+    it "resets the Kit sign at its closed_at once an open kit incident closes" do
+      open_kit = open_one(1, "kit")
+      expect(summary(incidents: [ open_kit ]).signs.fetch(:kit)).to have_attributes(state: "investigating", reset_at: t("2026-11-30T00:00:00Z"))
+
+      closed = board_incident(id: 1, cause: "kit", opened_at: open_kit.opened_at, closed_at: t("2026-12-03T09:00:00Z"))
+      expect(summary(incidents: [ closed ]).signs.fetch(:kit)).to have_attributes(state: "ok", reset_at: t("2026-12-03T09:00:00Z"), days: 0)
+    end
+  end
+```
+
+Both rules together, and an open Kit incident that then closes: the sign resets at its `closed_at`.
+
+```ruby
+  describe "C-5: a closed incident with cause pending" do
+    it "changes nothing until the owner classifies it, then moves the ours sign to its closed_at (AC-051)" do
+      pending_row = board_incident(id: 9, cause: "pending", opened_at: t("2026-12-03T01:00:00Z"), closed_at: t("2026-12-03T02:00:00Z"))
+      base = summary(incidents: [ kit_closed(1, t("2026-12-01T10:00:00Z")) ]).signs
+
+      with_pending = summary(incidents: [ kit_closed(1, t("2026-12-01T10:00:00Z")), pending_row ]).signs
+      expect(with_pending).to eq(base)
+
+      classified = pending_row.dup.tap { |row| row.cause = "ours" }
+      moved = summary(incidents: [ kit_closed(1, t("2026-12-01T10:00:00Z")), classified ]).signs
+      expect(moved.fetch(:ours)).to have_attributes(reset_at: t("2026-12-03T02:00:00Z"), days: 0)
+      expect(moved.fetch(:kit)).to eq(base.fetch(:kit))
+    end
+  end
+```
+
+C-5: a closed `pending` incident changes nothing. When the owner classifies it as `ours` (same `closed_at`), the ours sign moves to that time. That is AC-051's logic.
+
+```ruby
+  describe "QA-08 cases" do
+    it "(a) no incidents: both signs count the days since the launch date" do
+      expect(summary.signs.values.map { |s| [ s.days, s.state ] }).to eq([ [ 3, "ok" ], [ 3, "ok" ] ])
+    end
+
+    it "(b) one open unclassified incident: both investigating, neither resets" do
+      signs = summary(incidents: [ open_one(1, nil) ]).signs
+
+      expect(signs.values.map { |s| [ s.days, s.state, s.reset_at ] }).to eq([ [ 3, "investigating", t("2026-11-30T00:00:00Z") ] ] * 2)
+    end
+
+    it "(c) one closed kit incident: the Kit sign resets to days since its closed_at, ours does not" do
+      signs = summary(incidents: [ kit_closed(1, t("2026-12-02T23:00:00Z")) ]).signs
+
+      expect(signs.fetch(:kit)).to have_attributes(days: 1, state: "ok", reset_at: t("2026-12-02T23:00:00Z"))
+      expect(signs.fetch(:ours)).to have_attributes(days: 3)
+    end
+
+    it "(d) one closed pending incident: neither resets, and the row is listed with cause pending" do
+      row = board_incident(id: 1, cause: "pending", opened_at: t("2026-12-02T01:00:00Z"), closed_at: t("2026-12-02T02:00:00Z"))
+      result = summary(incidents: [ row ])
+
+      expect(result.signs.values.map(&:days)).to eq([ 3, 3 ])
+      expect(result.incidents.map { |i| [ i.fetch("state"), i.fetch("cause") ] }).to eq([ %w[closed pending] ])
+    end
+  end
+```
+
+The four cases of QA-08, one named example each: (a) none, (b) one open unclassified, (c) one closed Kit, (d) one closed pending, which is listed with cause pending.
+
+```ruby
+  describe "the CON-days-since-003 section 5 sample, board on launch day" do
+    it "gives the signs and the month of the sample exactly" do
+      seed = board_incident(id: 1, cause: "kit", opened_at: t("2026-11-29T14:00:00Z"), closed_at: t("2026-11-29T14:15:00Z"), human_minutes: 15, found_while_building: true)
+      # Spec-local, not a seed: it closes no later than the seed, so the Kit sign keeps the seed's closed_at.
+      second = board_incident(id: 2, cause: "kit", opened_at: t("2026-11-29T13:50:00Z"), closed_at: t("2026-11-29T14:05:00Z"), human_minutes: 15, found_while_building: true)
+
+      body = summary(incidents: [ second, seed ], now: t("2026-11-30T12:00:00Z")).to_h
+
+      expect(body.fetch("signs")).to eq(
+        "kit" => { "days" => 1, "state" => "ok", "reset_at" => "2026-11-29T14:15:00Z" },
+        "ours" => { "days" => 0, "state" => "ok", "reset_at" => "2026-11-30T00:00:00Z" }
+      )
+      expect(body.fetch("month")).to eq("label" => "2026-11", "incidents" => 2, "median_ttf_minutes" => 15, "human_minutes" => 30)
+      expect(body.fetch("generated_at")).to eq("2026-11-30T12:00:00Z")
+      expect(body.fetch("launch_date")).to eq("2026-11-30")
+      expect(body.fetch("checks").map { |c| c.fetch("status") }).to eq([ "never_run" ] * 6)
+      expect(board_json_problems(body)).to eq([])
+    end
+  end
+```
+
+The sample from CON-003 section 5, "board on launch day". The seed entry plus a second closed Kit incident that is local to this spec and closes no later than the seed, so the Kit sign keeps the seed's `closed_at`. `signs` and `month` must equal the sample exactly.
+
+```ruby
+  describe "days at the edges" do
+    it "gives 0 and ok when the launch date is after today, never a negative number" do
+      signs = summary(launch_date: Date.new(2026, 12, 25)).signs
+
+      expect(signs.values.map { |s| [ s.days, s.state ] }).to eq([ [ 0, "ok" ], [ 0, "ok" ] ])
+      expect(summary(launch_date: Date.new(2026, 12, 25)).to_h.dig("signs", "kit", "days")).to eq(0)
+    end
+
+    it "turns 0 into 1 exactly at the next UTC midnight" do
+      reset = kit_closed(1, t("2026-12-01T23:59:59Z"))
+
+      expect(summary(incidents: [ reset ], now: t("2026-12-01T23:59:59.999Z")).signs.fetch(:kit).days).to eq(0)
+      expect(summary(incidents: [ reset ], now: t("2026-12-02T00:00:00Z")).signs.fetch(:kit).days).to eq(1)
+    end
+
+    it "gives the same answer under +05:45 and under New York across a DST change" do
+      zones = [ "Asia/Kathmandu", "America/New_York" ]
+      # New York leaves daylight time on 2026-11-01: a reset before it and a now after it.
+      reset = kit_closed(1, t("2026-10-31T23:30:00Z"))
+      instants = [ t("2026-11-01T00:00:00Z"), t("2026-11-01T05:30:00Z"), t("2026-11-02T04:59:59Z"), t("2026-11-02T05:00:00Z") ]
+
+      instants.each do |instant|
+        expected = summary(incidents: [ reset ], now: instant, launch_date: Date.new(2026, 10, 1)).signs.fetch(:kit).days
+        zones.each do |zone|
+          Time.use_zone(zone) do
+            zoned = summary(incidents: [ reset ], now: instant.in_time_zone, launch_date: Date.new(2026, 10, 1)).signs.fetch(:kit).days
+            expect(zoned).to eq(expected), "#{zone} at #{instant.iso8601}"
+          end
+        end
+      end
+    end
+  end
+```
+
+Days at the edges: a launch date in the future gives 0 and never a negative number. 23:59:59 on one day is 0 days and the next midnight is 1. The same answers under Kathmandu (+05:45) and New York across the change from daylight time, because the arithmetic is on UTC dates.
+
+```ruby
+  describe "an unknown cause (CON-days-since-003 section 7)" do
+    it "raises instead of drawing a sign that might be wrong" do
+      bogus = board_incident(id: 1, cause: "bogus", opened_at: t("2026-12-01T00:00:00Z"), closed_at: t("2026-12-01T01:00:00Z"))
+
+      expect { summary(incidents: [ bogus ]) }.to raise_error(Board::Summary::UnknownCause, /bogus/)
+    end
+  end
+```
+
+An unknown cause raises (CON-003 section 7).
+
+```ruby
+  describe "the check rows" do
+    it "lists one row per manifest check in manifest order, with the priority from the manifest" do
+      rows = summary.checks
+
+      expect(rows.map(&:id)).to eq(%w[contract_drift webhook_round_trip signature_replay token_health milestone_correctness rate_budget])
+      expect(rows.map(&:priority)).to eq(%w[must must must must must should])
+    end
+
+    it "shows the run it is given: status, time and duration" do
+      run = BoardHelpers::RunRow.new(check_id: "rate_budget", status: "pass", ran_at: t("2026-12-03T03:00:00Z"), duration_ms: 12)
+
+      row = summary(latest_runs: { "rate_budget" => run }).checks.last
+
+      expect(row).to have_attributes(id: "rate_budget", status: "pass", ran_at: run.ran_at, duration_ms: 12)
+    end
+
+    it "shows a check that never ran as never_run with no time and no duration" do
+      row = summary.checks.first
+
+      expect(row).to have_attributes(status: "never_run", ran_at: nil, duration_ms: nil)
+    end
+
+    it "drops a check that is not in the manifest, and ignores runs for ids the manifest does not list" do
+      five = board_checks.reject { |c| c.id == "rate_budget" }
+      removed_run = BoardHelpers::RunRow.new(check_id: "rate_budget", status: "pass", ran_at: now, duration_ms: 1)
+
+      result = summary(checks: five, latest_runs: { "rate_budget" => removed_run })
+
+      expect(result.checks.map(&:id)).to eq(five.map(&:id))
+      expect(result.to_h.fetch("checks").map { |c| c.fetch("id") }).not_to include("rate_budget")
+    end
+  end
+```
+
+The check rows: manifest order, priority from the manifest, a never-run check as `never_run` with no time, and a check that is not in the manifest is gone, with its runs ignored (the AC-040 clause).
+
+```ruby
+  describe "this month" do
+    def month_of(incidents, at: now) = summary(incidents: incidents, now: at).month
+
+    it "labels the UTC month of now and counts by opened_at, excluding the last second of October and including the first of November" do
+      before = board_incident(id: 1, cause: "kit", opened_at: t("2026-10-31T23:59:59Z"), closed_at: t("2026-11-01T00:10:00Z"))
+      inside = board_incident(id: 2, cause: "kit", opened_at: t("2026-11-01T00:00:00Z"), closed_at: t("2026-11-01T00:10:00Z"))
+
+      month = month_of([ before, inside ], at: t("2026-11-15T00:00:00Z"))
+
+      expect(month.to_h).to include("label" => "2026-11", "incidents" => 1)
+    end
+
+    it "counts open, pending and found-while-building incidents too" do
+      rows = [
+        open_one(1, nil),
+        board_incident(id: 2, cause: "pending", opened_at: t("2026-12-01T01:00:00Z"), closed_at: t("2026-12-01T02:00:00Z")),
+        board_incident(id: 3, cause: "kit", opened_at: t("2026-12-01T03:00:00Z"), closed_at: t("2026-12-01T04:00:00Z"), found_while_building: true)
+      ]
+
+      expect(month_of(rows).fetch("incidents")).to eq(3)
+    end
+
+    it "gives the median of the closed ones: one, two (mean rounded down), three, and none" do
+      closed = ->(id, minutes) { board_incident(id: id, cause: "kit", opened_at: t("2026-12-01T00:00:00Z") + id.hours, closed_at: t("2026-12-01T00:00:00Z") + id.hours + minutes.minutes) }
+
+      expect(month_of([ closed.(1, 15) ]).fetch("median_ttf_minutes")).to eq(15)
+      expect(month_of([ closed.(1, 15), closed.(2, 20) ]).fetch("median_ttf_minutes")).to eq(17)
+      expect(month_of([ closed.(1, 50), closed.(2, 10), closed.(3, 30) ]).fetch("median_ttf_minutes")).to eq(30)
+      expect(month_of([ open_one(1, nil) ]).fetch("median_ttf_minutes")).to be_nil
+      expect(month_of([]).fetch("median_ttf_minutes")).to be_nil
+    end
+
+    it "sums human minutes and counts a missing value as 0" do
+      rows = [ 12, nil, 30 ].each_with_index.map do |minutes, index|
+        board_incident(id: index + 1, cause: "kit", opened_at: t("2026-12-01T00:00:00Z") + index.hours, closed_at: t("2026-12-01T00:30:00Z") + index.hours, human_minutes: minutes)
+      end
+
+      expect(month_of(rows).fetch("human_minutes")).to eq(42)
+    end
+
+    it "starts a new month at 2026-12-01T00:00:00Z with label 2026-12 and nothing counted" do
+      november = board_incident(id: 1, cause: "kit", opened_at: t("2026-11-29T14:00:00Z"), closed_at: t("2026-11-29T14:15:00Z"), human_minutes: 15)
+
+      month = month_of([ november ], at: t("2026-12-01T00:00:00Z"))
+
+      expect(month.to_h).to eq("label" => "2026-12", "incidents" => 0, "median_ttf_minutes" => nil, "human_minutes" => 0)
+    end
+  end
+```
+
+The month block: a UTC month window (the last second of October is out, the first of November is in), every state counts, the median for one, two (mean rounded down, 15 and 20 give 17), three and no closed incident, nil minutes as 0, and a new month at the first second of December.
+
+```ruby
+  describe "the timeline" do
+    it "builds the entries once: asking twice returns the same objects" do
+      built = summary(incidents: [ board_incident(id: 1, cause: nil, opened_at: t("2026-12-01T00:00:00Z")) ])
+
+      expect(built.timeline).to equal(built.timeline)
+    end
+
+    it "lists the newest opened_at first, a tie going to the higher id, with exactly the INCIDENT keys" do
+      same = t("2026-12-02T00:00:00Z")
+      rows = [
+        board_incident(id: 1, cause: nil, opened_at: t("2026-12-01T00:00:00Z")),
+        board_incident(id: 2, cause: nil, opened_at: same),
+        board_incident(id: 3, cause: nil, opened_at: same),
+        board_incident(id: 4, cause: nil, opened_at: t("2026-12-03T00:00:00Z"))
+      ]
+
+      listed = summary(incidents: rows).incidents
+
+      expect(listed.map { |i| i.fetch("id") }).to eq([ 4, 3, 2, 1 ])
+      expect(listed.first.keys).to eq(%w[id check_id title state cause opened_at closed_at ttf_minutes human_minutes found_while_building note github_issue_url])
+    end
+
+    it "keeps the evidence for the page but never puts it in the JSON rows" do
+      row = board_incident(id: 1, cause: nil, opened_at: t("2026-12-01T00:00:00Z"), evidence: { "status" => 503 })
+      result = summary(incidents: [ row ])
+
+      expect(result.timeline.first.evidence).to eq("status" => 503)
+      expect(result.incidents.first.keys).not_to include("evidence", "last_failed_at", "classified_at")
+    end
+  end
+```
+
+The timeline. The first example calls `timeline` twice and uses `equal`, which checks that both calls return the very same object, so the list is built once and kept. Then: newest first, a tie to the higher id, exactly the INCIDENT keys. The evidence stays on the page object and never enters the JSON rows.
+
+```ruby
+  describe "the connection" do
+    it "maps nil, a lost connection and an active one" do
+      expect(summary(connection: nil).connection).to eq(:not_connected)
+      expect(summary(connection: { status: "lost" }).connection).to eq(:lost)
+      expect(summary(connection: { status: "active" }).connection).to eq(:connected)
+    end
+
+    it "keeps only the status: nothing else of the connection reaches the JSON or the object" do
+      state = { status: "active", expires_at: t("2026-12-04T00:00:00Z"), baseline_total: 150, refresh_reuse_accepted: true }
+
+      result = summary(connection: state)
+
+      expect(result.to_h.to_json).not_to match(/expires_at|baseline_total|refresh_reuse|"150"|150/)
+      expect(result.instance_variables.map { |name| result.instance_variable_get(name) }.inspect).not_to include("baseline_total")
+    end
+  end
+```
+
+The connection: nil, lost and active map to three words, and nothing else of the connection (expiry, baseline, reuse flag) is kept or printed.
+
+```ruby
+  describe "property: the counter table over random incident sets", :property do
+    def random_incidents(rng, id_from: 1)
+      Array.new(rng.rand(0..8)) do |index|
+        cause = [ nil, "kit", "ours", "infra", "pending" ].sample(random: rng)
+        opened = Time.utc(2026, 1, 1) + rng.rand(0..(2 * 365 * 86_400))
+        closed = opened + rng.rand(60..(3 * 86_400)) if cause == "pending" || (cause && rng.rand < 0.6)
+        board_incident(id: id_from + index, cause: cause, opened_at: opened, closed_at: closed)
+      end
+    end
+
+    it "agrees with the oracle for both signs over 500 cases, and keeps the extra rules" do
+      rng = Random.new(1)
+
+      500.times do |case_number|
+        incidents = random_incidents(rng)
+        launch = Date.new(2026, 1, 1) + rng.rand(0..400)
+        at = Time.utc(2026, 1, 1) + rng.rand(0..(2 * 365 * 86_400))
+        expected = oracle(incidents, launch, at)
+        signs = build_summary(now: at, launch_date: launch, incidents: incidents).signs
+        actual = signs.to_h { |name, sign| [ name.to_s, [ sign.days, sign.state, sign.reset_at ] ] }
+
+        failure = "case #{case_number}"
+        expect(actual).to eq(expected), failure
+        closed_times = incidents.filter_map(&:closed_at)
+        launch_start = Time.utc(launch.year, launch.month, launch.day)
+        expect(signs.values.map(&:days).min).to be >= 0, failure
+        expect(signs.values.map(&:reset_at)).to all(satisfy { |reset| reset == launch_start || closed_times.include?(reset) }), failure
+
+        # C-5: a closed pending row changes nothing.
+        pending_row = board_incident(id: 99, cause: "pending", opened_at: at - 1.day, closed_at: at - 1.hour)
+        with_pending = build_summary(now: at, launch_date: launch, incidents: incidents + [ pending_row ]).signs
+        expect(with_pending).to eq(signs), "#{failure}: pending"
+
+        # An open incident moves states only, never reset_at or days.
+        open_row = board_incident(id: 98, cause: [ nil, "kit", "ours", "infra" ].sample(random: rng), opened_at: at - 1.hour)
+        with_open = build_summary(now: at, launch_date: launch, incidents: incidents + [ open_row ]).signs
+        expect(with_open.transform_values { |s| [ s.days, s.reset_at ] }).to eq(signs.transform_values { |s| [ s.days, s.reset_at ] }), "#{failure}: open"
+      end
+    end
+  end
+```
+
+Property one. 500 seeded random sets of 0 to 8 incidents, with random launch dates and times. `Random.new(1)` is passed in explicitly, so a run is repeatable and no global seed is touched. Each case compares both signs with the oracle. It also checks that days are never negative, that each reset time is the launch start or a real `closed_at`, that adding a closed pending incident changes nothing (C-5), and that adding an open one moves states only. It is pure and in memory, so it is quick.
+
+```ruby
+  describe "property: the days arithmetic", :property do
+    def zones = [ "UTC", "Asia/Kathmandu", "America/New_York", "Australia/Lord_Howe", "Pacific/Kiritimati" ]
+
+    def days_of(reset, at, zone: nil)
+      row = board_incident(id: 1, cause: "kit", opened_at: reset - 1.hour, closed_at: reset)
+      reset_in = zone ? reset.in_time_zone(zone) : reset
+      row.closed_at = reset_in
+      at_in = zone ? at.in_time_zone(zone) : at
+      build_summary(now: at_in, launch_date: Date.new(2026, 1, 1), incidents: [ row ]).signs.fetch(:kit).days
+    end
+
+    it "equals the UTC date difference, never goes down, adds exactly 1 at each UTC midnight, and ignores the zone (1000 cases)" do
+      rng = Random.new(1)
+
+      1000.times do |case_number|
+        reset = Time.utc(2026, 1, 1) + rng.rand(0..(300 * 86_400))
+        at = if rng.rand < 0.25
+          midnight = Time.utc(2026, 1, 1) + rng.rand(0..400) * 86_400
+          midnight + rng.rand(-2.0..2.0)
+        else
+          Time.utc(2026, 1, 1) + rng.rand(0..(400 * 86_400))
+        end
+        failure = "case #{case_number}: reset #{reset.iso8601(3)} now #{at.iso8601(3)}"
+
+        days = days_of(reset, at)
+        expected = at >= reset ? (at.utc.to_date - reset.utc.to_date).to_i : 0
+        expect(days).to eq(expected), failure
+
+        expect(days_of(reset, at + rng.rand(0..(3 * 86_400)))).to be >= days, failure
+
+        next_midnight = Time.utc(at.utc.year, at.utc.month, at.utc.day) + 86_400
+        before = days_of(reset, next_midnight - 0.001)
+        after = days_of(reset, next_midnight)
+        expect(after - before).to eq(next_midnight.to_date > reset.utc.to_date ? 1 : 0), failure
+
+        zone = zones.sample(random: rng)
+        expect(days_of(reset, at, zone: zone)).to eq(days), "#{failure} in #{zone}"
+      end
+    end
+  end
+```
+
+Property two. 1000 cases of the days arithmetic. A quarter of the times are within 2 seconds of a UTC midnight. The days equal the UTC date difference, never go down as time grows, go up by exactly 1 across each midnight, and are the same in five zones, including +05:45 and a +10:30 one.
+
+```ruby
+  describe "property: the JSON body", :property do
+    it "passes BOARD_JSON and INCIDENT, is sorted, uses one time format, and counts the month right (200 cases)" do
+      rng = Random.new(1)
+      runs = %w[pass fail error]
+
+      200.times do |case_number|
+        incidents = Array.new(rng.rand(0..8)) do |index|
+          cause = [ nil, "kit", "ours", "infra", "pending" ].sample(random: rng)
+          opened = Time.utc(2026, 10, 1) + rng.rand(0..(120 * 86_400)) + rng.rand
+          closed = opened + rng.rand(60..86_400) + rng.rand if cause == "pending" || (cause && rng.rand < 0.6)
+          board_incident(id: index + 1, cause: cause, opened_at: opened, closed_at: closed, human_minutes: [ nil, rng.rand(0..90) ].sample(random: rng))
+        end
+        at = Time.utc(2026, 10, 1) + rng.rand(0..(150 * 86_400)) + rng.rand
+        latest = board_checks.select { rng.rand < 0.5 }.to_h do |check|
+          [ check.id, BoardHelpers::RunRow.new(check_id: check.id, status: runs.sample(random: rng), ran_at: at - rng.rand(1..86_400) - rng.rand, duration_ms: rng.rand(0..5000)) ]
+        end
+        body = build_summary(now: at, incidents: incidents, latest_runs: latest).to_h
+        failure = "case #{case_number}"
+
+        expect(board_json_problems(body)).to eq([]), failure
+        expect(body.fetch("incidents").flat_map { |item| incident_problems(item) }).to eq([]), failure
+        opened_list = body.fetch("incidents").map { |item| [ item.fetch("opened_at"), item.fetch("id") ] }
+        expect(opened_list).to eq(opened_list.sort.reverse), failure
+
+        times = [ body["generated_at"], *body["signs"].values.map { |s| s["reset_at"] }, *body["checks"].filter_map { |c| c["ran_at"] },
+                  *body["incidents"].flat_map { |i| i.values_at("opened_at", "closed_at").compact } ]
+        expect(times).to all(match(BoardHelpers::TIME_FORMAT)), failure
+
+        month_start = Time.utc(at.year, at.month, 1)
+        month_end = month_start.next_month
+        expect(body.dig("month", "incidents")).to eq(incidents.count { |i| i.opened_at >= month_start && i.opened_at < month_end }), failure
+      end
+    end
+  end
+```
+
+Property three. 200 cases: the JSON body passes BOARD_JSON, every incident passes INCIDENT, the list is sorted newest first, every time field matches the whole-seconds format, and the month count equals an independent count.
+
+```ruby
+  describe "the database loader" do
+    let(:ran) { Time.utc(2026, 11, 30, 3, 0, 0) }
+
+    it "reads the manifest checks and the latest CheckRun of each by ran_at, not by id" do
+      CheckRun.create!(check_id: "rate_budget", status: "pass", ran_at: ran, duration_ms: 12)
+      CheckRun.create!(check_id: "rate_budget", status: "fail", ran_at: ran - 2.hours, duration_ms: 99) # saved later, ran earlier
+      CheckRun.create!(check_id: "not_in_manifest", status: "pass", ran_at: ran, duration_ms: 1)
+
+      rows = described_class.build(now: ran + 1.hour).checks
+
+      expect(rows.map(&:id)).to eq(Canary::Manifest.checks.map(&:id))
+      expect(rows.find { |row| row.id == "rate_budget" }).to have_attributes(status: "pass", ran_at: ran, duration_ms: 12)
+      expect(rows.count { |row| row.status == "never_run" }).to eq(5)
+    end
+
+    it "takes the launch date and the check priorities from the manifest" do
+      result = described_class.build(now: ran)
+
+      expect(result.to_h.fetch("launch_date")).to eq(Canary::Manifest.launch_date.iso8601)
+      expect(result.checks.map(&:priority)).to eq(Canary::Manifest.checks.map(&:priority))
+    end
+
+    it "drops the removed check from the rows and ignores its runs when the manifest lists five (AC-040 clause)" do
+      five = Canary::Manifest.current.checks.reject { |check| check.id == "rate_budget" }
+      allow(Canary::Manifest.current).to receive(:checks).and_return(five)
+      CheckRun.create!(check_id: "rate_budget", status: "pass", ran_at: ran, duration_ms: 1)
+
+      expect(described_class.build(now: ran).checks.map(&:id)).to eq(five.map(&:id))
+    end
+
+    it "asks the Kit connection seam, and keeps only its status" do
+      allow(Canary::KitAccess).to receive(:connection_state).and_return({ status: "lost", baseline_total: 150 })
+
+      expect(described_class.build(now: ran).connection).to eq(:lost)
+    end
+
+    it "gives the same signs as the oracle over 20 histories played through the recorder and the owner's classify (at most a few seconds)" do
+      rng = Random.new(1)
+
+      20.times do |case_number|
+        Incident.delete_all
+        CheckRun.delete_all
+        clock = Time.utc(2026, 11, 30)
+        IncidentHistories.generate(rng, max_steps: 12).each do |step|
+          clock += step[:minutes].minutes
+          travel_to(clock)
+          if step[:op] == :classify
+            open_or_closed = Incident.order(:id).to_a
+            target = open_or_closed[(step[:pick] * open_or_closed.size).floor]
+            target&.update!(cause: step[:cause], classified_at: clock)
+          else
+            Canary::IncidentRecorder.record(CheckRun.create!(check_id: step[:check_id], status: step[:op].to_s, ran_at: clock, duration_ms: 1))
+          end
+        end
+        travel_to(clock + 1.day)
+
+        stored = Incident.all.to_a
+        launch = Canary::Manifest.launch_date
+        expected = oracle(stored, launch, Time.now.utc)
+        built = described_class.build.signs.to_h { |name, sign| [ name.to_s, [ sign.days, sign.state, sign.reset_at ] ] }
+
+        expect(built).to eq(expected), "case #{case_number}"
+      end
+    end
+  end
+end
+```
+
+The loader, which is the only part that reads the database. It takes the latest run by `ran_at` (a run saved later but run earlier loses), ignores ids the manifest does not list, takes the launch date and priorities from the manifest, and drops a removed check when the manifest is stubbed to five. The last example plays 20 random histories through `IncidentRecorder` and the owner's classify step, then checks that the signs built from the stored rows equal the oracle. `travel_to` freezes time and the global `after` hook puts it back.
+
+### src/spec/helpers/board_helper_spec.rb
+<!-- sha: aeea370b825b -->
+
+Specs for the text formats of the board. Each runs under `Asia/Kathmandu` as `Time.zone`, to prove that every format is UTC whatever the zone is.
+
+```ruby
+require "rails_helper"
+
+# The text formats of the board (Scope 5 of the CAP-001 sprint contract). Every one is UTC, whatever Time.zone is.
+RSpec.describe BoardHelper, type: :helper do
+  around { |example| Time.use_zone("Asia/Kathmandu") { example.run } }
+
+  let(:moment) { Time.utc(2026, 11, 29, 14, 15, 0) }
+
+  it "writes a date as 29 Nov 2026, and a date and time as 29 Nov 2026, 14:15 UTC, in UTC under another Time.zone" do
+    zoned = moment.in_time_zone
+    late = Time.utc(2026, 11, 29, 20, 30, 0).in_time_zone # already 30 Nov 02:15 in Kathmandu
+
+    expect(helper.board_date(zoned)).to eq("29 Nov 2026")
+    expect(helper.board_datetime(zoned)).to eq("29 Nov 2026, 14:15 UTC")
+    expect(helper.board_date(late)).to eq("29 Nov 2026")
+    expect(helper.board_datetime(late)).to eq("29 Nov 2026, 20:30 UTC")
+  end
+```
+
+The `around` hook sets a non-UTC zone for each example and puts it back after. The first example takes a time that is already the next day in Kathmandu and checks that the date and time are still UTC.
+
+```ruby
+  it "writes the machine time of a <time> tag with a Z and no fraction" do
+    expect(helper.board_iso(Time.utc(2026, 11, 29, 14, 15, 0, 900_000).in_time_zone)).to eq("2026-11-29T14:15:00Z")
+  end
+
+  it "counts days: 0 days, 1 day, 3 days" do
+    expect([ 0, 1, 3 ].map { |n| helper.day_count(n) }).to eq([ "0 days", "1 day", "3 days" ])
+  end
+```
+
+The `datetime` value has a `Z` and no fraction. Days are counted with the right singular and plural.
+
+```ruby
+  it "writes a time to fix as minutes, hours and minutes, or days and hours, and says still open for nil" do
+    expect([ 0, 15, 59, 60, 65, 120, 1439, 1440, 1500, 3000, 4380 ].map { |m| helper.time_to_fix(m) }).to eq(
+      [ "0 min", "15 min", "59 min", "1 h", "1 h 5 min", "2 h", "23 h 59 min", "1 day", "1 day 1 h", "2 days 2 h", "3 days 1 h" ]
+    )
+    expect(helper.time_to_fix(nil)).to eq("still open")
+  end
+
+  it "writes a duration as milliseconds under one second and seconds with one decimal above" do
+    expect([ 0, 45, 999, 1000, 1234, 12_000 ].map { |ms| helper.check_duration(ms) }).to eq([ "0 ms", "45 ms", "999 ms", "1.0 s", "1.2 s", "12.0 s" ])
+  end
+
+  it "writes human minutes, and says not recorded yet for nil" do
+    expect(helper.human_minutes_text(15)).to eq("15 min")
+    expect(helper.human_minutes_text(0)).to eq("0 min")
+    expect(helper.human_minutes_text(nil)).to eq("not recorded yet")
+  end
+```
+
+Time to fix across the edges (0, 59, 60, 65 minutes, 1439, 1440, and days with hours), "still open" for nil, durations under and over a second, and human minutes with "not recorded yet" for nil.
+
+```ruby
+  it "gives each sign its fixed title and raises for a name it does not know" do
+    expect(helper.sign_title(:kit)).to eq("Days since Kit surprised us")
+    expect(helper.sign_title(:ours)).to eq("Days since we surprised ourselves")
+    expect { helper.sign_title(:other) }.to raise_error(KeyError)
+  end
+```
+
+`sign_title` gives the two fixed titles and raises `KeyError` for any other name (`raise_error(KeyError)` checks the class of the error).
+
+```ruby
+  it "gives a check row its status key and words, and says Kit connection lost only on token_health when the connection is lost" do
+    token = Board::Summary::CheckRow.new(id: "token_health", priority: "must", status: "pass", ran_at: nil, duration_ms: nil)
+    other = Board::Summary::CheckRow.new(id: "contract_drift", priority: "must", status: "fail", ran_at: nil, duration_ms: nil)
+
+    expect(helper.check_status(token, :lost)).to eq([ "lost", "Kit connection lost" ])
+    expect(helper.check_status(token, :connected)).to eq([ "pass", "pass" ])
+    expect(helper.check_status(token, :not_connected)).to eq([ "pass", "pass" ])
+    expect(helper.check_status(other, :lost)).to eq([ "fail", "fail" ])
+  end
+```
+
+`check_status` is called with a row, built with `Board::Summary::CheckRow.new`, and a connection word. Only a `token_health` row with a `:lost` connection gives `["lost", "Kit connection lost"]`. The same row with `:connected` or `:not_connected` and any other row with `:lost` give the stored status and its words.
+
+```ruby
+  it "names the causes: Kit, us, infrastructure, cause pending, and investigating for an open one with none" do
+    expect([ "kit", "ours", "infra", "pending", nil ].map { |cause| helper.cause_label(cause) }).to eq([ "Kit", "us", "infrastructure", "cause pending", "investigating" ])
+  end
+
+  it "names the check statuses, with not run yet for never_run, and shows an unknown one as it is" do
+    expect(%w[pass fail error never_run strange].map { |status| helper.status_word(status) }).to eq([ "pass", "fail", "error", "not run yet", "strange" ])
+  end
+
+  it "writes the month label as a month name and a year" do
+    expect(helper.month_name("2026-11")).to eq("November 2026")
+    expect(helper.month_name("2027-01")).to eq("January 2027")
+  end
+
+  it "builds the accessible name of a sign from its title, number and state" do
+    expect(helper.sign_name("Days since Kit surprised us", 1, "ok")).to eq("Days since Kit surprised us: 1 day, ok")
+    expect(helper.sign_name("Days since we surprised ourselves", 0, "investigating")).to eq("Days since we surprised ourselves: 0 days, investigating")
+  end
+end
+```
+
+Cause names, status words (an unknown status is shown as it is), the month name and the accessible name of a sign.
+
+### src/spec/requests/board_json_spec.rb
+<!-- sha: 93f2eb097e1a -->
+
+AC-005 and invariant I-04: `/incidents.json` passes BOARD_JSON and every item passes INCIDENT, in every board state, newest first. A request spec calls the app through the whole Rails stack, like an HTTP client. See [request specs](../02-rails.md#rspec).
+
+```ruby
+require "rails_helper"
+
+# AC-005, CON-days-since-003 I-04: /incidents.json passes BOARD_JSON and every item passes INCIDENT, in every board
+# state, newest first. The schemas are the frozen ones in config/contracts/, read with json_schemer.
+RSpec.describe "GET /incidents.json", type: :request do
+  before { travel_to(BoardRequests::NOW) }
+
+  def fetch_json
+    get "/incidents.json"
+    expect(response).to have_http_status(:ok)
+    expect(response.media_type).to eq("application/json")
+    board_json
+  end
+
+  def expect_valid(body)
+    expect(board_json_problems(body)).to eq([])
+    expect(body.fetch("incidents").flat_map { |item| incident_problems(item) }).to eq([])
+    opened = body.fetch("incidents").map { |item| [ item.fetch("opened_at"), item.fetch("id") ] }
+    expect(opened).to eq(opened.sort.reverse)
+    times = [ body["generated_at"], *body["signs"].values.map { |s| s["reset_at"] }, *body["checks"].filter_map { |c| c["ran_at"] },
+              *body["incidents"].flat_map { |i| i.values_at("opened_at", "closed_at").compact } ]
+    expect(times).to all(match(BoardHelpers::TIME_FORMAT))
+  end
+```
+
+`before { travel_to(...) }` freezes time for every example. `fetch_json` gets the JSON and checks 200 and the media type. `expect_valid` is the shared check: the body passes BOARD_JSON, every item passes INCIDENT, the list is newest first, and every time matches the whole-seconds format. That last line is the only guard against `.000Z`.
+
+```ruby
+  it "with no incidents: 200, passes BOARD_JSON, an empty incidents list and six checks that never ran" do
+    body = fetch_json
+
+    expect_valid(body)
+    expect(body.fetch("incidents")).to eq([])
+    expect(body.fetch("checks").map { |c| c.fetch("status") }).to eq([ "never_run" ] * 6)
+    expect(body.fetch("signs").transform_values { |s| [ s["days"], s["state"] ] }).to eq("kit" => [ 3, "ok" ], "ours" => [ 3, "ok" ])
+  end
+```
+
+State 1, no incidents: an empty list, six checks that never ran, both signs at 3 days from the launch date.
+
+```ruby
+  it "with one open unclassified incident: both signs investigating, neither reset" do
+    make_open_incident(cause: nil)
+
+    body = fetch_json
+
+    expect_valid(body)
+    expect(body.fetch("incidents").map { |i| [ i["state"], i["cause"] ] }).to eq([ [ "open", nil ] ])
+    expect(body.fetch("signs").values.map { |s| s["state"] }).to eq(%w[investigating investigating])
+    expect(body.fetch("signs").values.map { |s| s["reset_at"] }).to eq([ "2026-11-30T00:00:00Z" ] * 2)
+  end
+```
+
+State 2, one open unclassified incident: both signs investigating and neither reset.
+
+```ruby
+  it "with one closed Kit incident: the Kit sign resets to its closed_at" do
+    make_closed_incident(cause: "kit")
+
+    body = fetch_json
+
+    expect_valid(body)
+    expect(body.dig("signs", "kit")).to eq("days" => 0, "state" => "ok", "reset_at" => (BoardRequests::NOW - 4.hours).iso8601)
+    expect(body.dig("signs", "ours", "reset_at")).to eq("2026-11-30T00:00:00Z")
+  end
+```
+
+State 3, one closed Kit incident: the Kit sign resets to its `closed_at`.
+
+```ruby
+  it "with one closed pending incident: it is listed as pending and neither sign resets" do
+    make_closed_incident(cause: "pending")
+
+    body = fetch_json
+
+    expect_valid(body)
+    expect(body.fetch("incidents").map { |i| i["cause"] }).to eq([ "pending" ])
+    expect(body.fetch("signs").values.map { |s| s["reset_at"] }).to eq([ "2026-11-30T00:00:00Z" ] * 2)
+  end
+```
+
+State 4, one closed pending incident: listed as pending, nothing resets.
+
+```ruby
+  it "with all three together (open, closed Kit, closed pending): valid, newest first, signs as the table says" do
+    now = BoardRequests::NOW
+    make_closed_incident(check_id: "webhook_round_trip", cause: "kit", opened_at: now - 9.hours, closed_at: now - 8.hours)
+    make_closed_incident(check_id: "rate_budget", cause: "pending", opened_at: now - 5.hours, closed_at: now - 4.hours)
+    open_row = make_open_incident(check_id: "contract_drift", cause: nil)
+
+    body = fetch_json
+
+    expect_valid(body)
+    expect(body.fetch("incidents").map { |i| i["check_id"] }).to eq(%w[contract_drift rate_budget webhook_round_trip])
+    expect(body.fetch("incidents").first.fetch("id")).to eq(open_row.id)
+    expect(body.dig("signs", "kit")).to include("state" => "investigating", "reset_at" => (now - 8.hours).iso8601)
+    expect(body.dig("signs", "ours")).to include("state" => "investigating", "reset_at" => "2026-11-30T00:00:00Z")
+  end
+```
+
+All three together, newest first, with the signs the table gives.
+
+```ruby
+  it "gives each item exactly the INCIDENT keys: no evidence, last_failed_at, classified_at or email" do
+    make_closed_incident(cause: "kit", evidence: { "path" => "/x", "email_address" => "a@b.co" })
+
+    keys = fetch_json.fetch("incidents").first.keys
+
+    expect(keys).to match_array(%w[id check_id title state cause opened_at closed_at ttf_minutes human_minutes found_while_building note github_issue_url])
+  end
+```
+
+Each item has exactly the INCIDENT keys. A stored email in the evidence cannot appear, because there is no evidence key.
+
+```ruby
+  it "sends Cache-Control max-age=0, public, must-revalidate and no cookie" do
+    get "/incidents.json"
+
+    expect(response.headers["Cache-Control"]).to eq("max-age=0, public, must-revalidate")
+    expect(response.headers["Set-Cookie"]).to be_nil
+  end
+```
+
+The headers: `max-age=0, public, must-revalidate` and no cookie.
+
+```ruby
+  it "agrees with the page at one frozen time: signs, states, statuses, month and titles in order" do
+    now = BoardRequests::NOW
+    make_closed_incident(check_id: "rate_budget", cause: "kit", opened_at: now - 9.hours, closed_at: now - 8.hours, title: "Older one")
+    make_open_incident(check_id: "contract_drift", cause: nil)
+    make_run("rate_budget", status: "pass")
+    make_run("contract_drift", status: "fail")
+
+    get "/incidents.json"
+    json = board_json
+    get "/"
+    page = board_page
+
+    %w[kit ours].each do |sign|
+      node = page.at_css(%(section.sign[data-sign="#{sign}"]))
+      expect(node.at_css(".sign-days").text.to_i).to eq(json.dig("signs", sign, "days"))
+      expect(node.at_css(".sign-state").text.strip).to eq(json.dig("signs", sign, "state"))
+    end
+    expect(page.css("li.check").map { |li| li["data-check-id"] }).to eq(json["checks"].map { |c| c["id"] })
+    expect(page.css("li.check .check-status").map { |s| s["data-status"] }).to eq(json["checks"].map { |c| c["status"] })
+    expect(page.at_css(".month-incidents").text.to_i).to eq(json.dig("month", "incidents"))
+    expect(page.at_css(".month-human").text.to_i).to eq(json.dig("month", "human_minutes"))
+    expect(page.at_css(".month-label").text.strip).to eq(Date.strptime(json.dig("month", "label"), "%Y-%m").strftime("%B %Y"))
+    expect(json.dig("month", "median_ttf_minutes")).to eq(60)
+    expect(page.at_css(".month-median").text.strip).to eq("1 h")
+    expect(page.css("li.incident .incident-title").map { |t| t.text.strip }).to eq(json["incidents"].map { |i| i["title"] })
+  end
+```
+
+The page and the JSON agree at one frozen time: both signs, the six statuses in order, the month numbers and the incident titles in order. The month label on the page is compared with the label in the JSON (turned into a month name with `Date.strptime`), not with a literal, so the spec does not depend on the month it was written in. The JSON median is 60, and the page must say "1 h" for it. The page is parsed with Nokogiri and read by class names.
+
+```ruby
+  describe "when the manifest lists five checks (AC-040, the removal clause at the board)" do
+    it "shows five rows on the page and five checks in the JSON, whatever CheckRun rows exist" do
+      all_checks = Canary::Manifest.current.checks
+      five = all_checks.reject { |check| check.id == "rate_budget" }
+      allow(Canary::Manifest.current).to receive(:checks).and_return(five)
+      all_checks.each { |check| make_run(check.id) }
+
+      get "/incidents.json"
+      expect(board_json.fetch("checks").map { |c| c["id"] }).to eq(five.map(&:id))
+      get "/"
+      expect(board_page.css("li.check").map { |li| li["data-check-id"] }).to eq(five.map(&:id))
+    end
+  end
+```
+
+The AC-040 removal clause at the board. The manifest is stubbed to five checks while the database holds runs of all six. The page shows five rows and the JSON five checks.
+
+```ruby
+  describe "scale" do
+    it "makes a handful of queries however many incidents and runs there are (500 incidents, 100 runs per check)" do
+      now = BoardRequests::NOW
+      rows = Array.new(500) do |index|
+        opened = now - (index + 2).hours
+        { check_id: "contract_drift", title: "Row #{index}", note: "n", cause: %w[kit ours infra pending].fetch(index % 4),
+          opened_at: opened, closed_at: opened + 10.minutes, last_failed_at: opened }
+      end
+      Incident.insert_all(rows)
+      runs = Canary::Manifest.current.checks.flat_map do |check|
+        Array.new(100) { |index| { check_id: check.id, status: "pass", ran_at: now - (index + 1).minutes, duration_ms: 10 } }
+      end
+      CheckRun.insert_all(runs)
+
+      [ "/incidents.json", "/" ].each do |path|
+        queries = []
+        callback = ->(*, payload) { queries << payload[:sql] unless %w[SCHEMA TRANSACTION].include?(payload[:name]) }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { get path }
+
+        expect(response).to have_http_status(:ok)
+        expect(queries.size).to be <= 10, "#{path} made #{queries.size} queries:\n#{queries.join("\n")}"
+        # Review 41: the board never loads every CheckRun. Each read of check_runs names one check and takes one row.
+        run_reads = queries.select { |sql| sql.match?(/FROM "check_runs"/i) }
+        expect(run_reads.size).to eq(Canary::Manifest.current.checks.size), "#{path} read check_runs #{run_reads.size} times"
+        run_reads.each { |sql| expect(sql).to match(/"check_id" = .+LIMIT/im), "unbounded check_runs read: #{sql}" }
+      end
+    end
+  end
+end
+```
+
+Scale. 500 incidents and 100 runs of each check are inserted in bulk. The spec counts SQL queries with `ActiveSupport::Notifications` and asserts that each of `/` and `/incidents.json` makes at most 10, so the count does not grow with the data. It counts queries and never measures time. It also reads the SQL itself: the board makes exactly one read of `check_runs` per manifest check, and each read has `"check_id" = ... LIMIT`, so no read loads every run (review item 41).
 

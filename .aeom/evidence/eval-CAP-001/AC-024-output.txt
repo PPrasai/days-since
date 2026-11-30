@@ -1,0 +1,36 @@
+Mon Nov 30 12:33:08 UTC 2026
+Run options: exclude {live: true}
+
+Canary::Checks::WebhookRoundTrip
+  the happy path
+    passes when the event arrives on the second poll, and keeps ids and times but never the email
+  no event
+    fails after 120 s on the stubbed clock, inside the manifest limit of 180 s
+    ignores an event of another type, another subscriber, or one that existed before the check started
+  the endpoint
+    fails with the endpoint status when it is not active, and creates no subscriber
+    fails when endpoint 6030 is not listed, and creates no subscriber
+    is an error, naming the setting, when KIT_WEBHOOK_ENDPOINT_ID is unset, and calls Kit not at all
+  the template (development leaves it unset)
+    is an error 'not configured here' and creates nothing when CANARY_EMAIL_TEMPLATE is unset, after the endpoint read
+    is an error, and sends no request, when the template has no {n}
+  Kit errors (AC-044)
+    makes 429 on the endpoint list an error
+    makes 429 on the subscriber create an error
+    makes 503 on the endpoint list an error
+    makes 503 on the subscriber create an error
+    makes a timeout on the endpoint list an error
+    makes a timeout on the create an error
+    makes a 422 from the create a fail with a fixed reason code, and keeps neither Kit's message nor a token
+    names the failing JSON paths when the endpoint list is not the shape we recorded
+    makes a 401 an error for this check (token_health owns the auth signal)
+  on the public board
+    shows the webhook_round_trip row as fail on the page and in the JSON, with one open incident and both signs investigating
+  no Kit connection yet (Part A)
+    records an error that says not connected, because the default client is the KitAccess seam
+
+Finished in 2.92 seconds (files took 29.22 seconds to load)
+19 examples, 0 failures
+
+EXIT=0
+Mon Nov 30 12:33:44 UTC 2026

@@ -43,6 +43,18 @@ Solid Queue wants its own database file, because it writes all the time. Product
 
 `bin/rails db:prepare`, run by `script/init.sh`, creates both files and loads `db/queue_schema.rb` into the queue one. Result, checked on the running container: a job enqueued from `rails runner` was picked up and finished 1.6 s later, and the container was still up 30 s after. Tests use the `:test` adapter, which records jobs and never runs them.
 
+## Recurring jobs come from a file
+
+Solid Queue starts a job on a schedule only if the job is listed in `config/recurring.yml`. There is no other way in version 1.7.2: no database table of schedules is read for static tasks, and no Ruby block. In this app the file is generated. Run `bin/rails canary:write_recurring` and it writes one task per scheduled check from `config/app_manifest.yml`, next to the cleanup task Rails ships. A spec compares the file with what the manifest would generate, and fails if you edit one without the other. The file has a `production:` block only, so a development server never calls Kit every hour. A job class added after Puma has started needs a restart of the dev server (`bash script/init.sh`).
+
+## Basic auth and the admin pages
+
+HTTP basic auth is the login box of the browser: the request carries a user name and a password in the `Authorization` header. Rails reads it with `authenticate_with_http_basic`. Everything under `/admin` uses it (`Admin::BaseController`). The password comes from `ADMIN_PASSWORD`. We compare with `ActiveSupport::SecurityUtils.secure_compare`, which takes the same time for a right and a wrong guess, so nobody can find the password one letter at a time. In production, an unset or blank password refuses everyone. In development and test the password is `dev`. CSRF protection stays on for the admin pages, because they inherit from `ApplicationController`. A form needs the hidden token that `form_with` adds. A plain `curl -u` PATCH has none, and gets 422 by design.
+
+## Faraday middleware
+
+A Faraday connection is a stack: each piece of middleware sees the request on the way out and the response on the way back. `Kit::Timing` logs how long a call took. `Kit::RateCounter` counts the call in `Rails.cache`, one counter per UTC minute, before it passes the request on. Counting before sending means a call that fails or times out is still counted. The `rate_budget` check reads these counters.
+
 ## Rake tasks
 
 A rake task is a command you run with `bin/rails name`. Ours is `kit:ping` in `lib/tasks/kit.rake`. `task ping: :environment` loads the Rails app first so the task can use our classes. `exit 1` ends it with a failure code, which a script can test.
@@ -59,9 +71,65 @@ How we write specs here:
 - **Request specs** (`type: :request`) go through routing, controller and view, like a browser would.
 - **Architecture specs** read our source as text to enforce layering. `spec/architecture/boundaries_spec.rb` proves that nothing outside `app/lib/kit/` names `api.kit.com` or Faraday.
 
+## Raw body or parsed params (Slice 1)
+
+Normally Rails reads the body of a request for you. A JSON body becomes the `params` hash, and your action reads `params[:name]`. That is handy for a form. It is wrong for a webhook, because the signature is a hash of the exact bytes Kit sent. If you parse first and re-encode, the bytes change (spaces, key order, number formats) and the check fails. So `WebhooksController` reads `request.raw_post`, the untouched string, exactly once, and verifies that. Only after the signature is accepted does it call `JSON.parse` itself. In TypeScript terms it is the difference between `req.text()` and `req.json()`.
+
+`wrap_parameters false` is the setting the contract names. It only stops Rails from copying parsed JSON under a key such as `webhook`. It does not stop the parsing. See the first surprise below.
+
+## Skipping CSRF for one action
+
+Rails protects every form-style POST with a hidden token (CSRF protection). Kit cannot send that token, because it is a server and not a browser with our page open. The webhook is protected by its signature instead. `skip_forgery_protection only: :create` in `WebhooksController` turns the token check off for that one action, and nothing else in the app. `WebhooksController` inherits `ActionController::Base`, which has the protection. It does not inherit `ActionController::API`, because an API controller has no protection at all, and then a test of "only this action is skipped" would pass for no reason. The test environment turns the protection off globally, so `spec/requests/csrf_spec.rb` turns it back on for each example.
+
+## insert_all and unique indexes
+
+A unique index is a rule inside the database: two rows may not have the same value in that column. `WebhookEvent.insert_all(rows, unique_by: :kit_event_id)` sends one `INSERT ... ON CONFLICT DO NOTHING` for all rows. A row whose `kit_event_id` already exists is skipped by the database, not by our code, so two requests at the same moment cannot both insert it. `returning: %w[kit_event_id]` asks SQLite (3.35 and newer) to give back only the rows it did insert. That is how we count `received` and `duplicates` without a second query. `insert_all` skips model validations and callbacks, which is fine here because the rows are simple and the schema decides what is allowed.
+
+## Jobs must be safe to run twice
+
+A job can run more than once: a person can re-run a failed one, or the same id can arrive again. `ProcessDeliveryJob` is safe because it only touches rows with `processed_at` still empty, and it sets `processed_at` after an event's handlers return. If a handler raises, the job fails visibly (it lands in Solid Queue's failed table), that event stays unprocessed, and a re-run picks it up. This is "at least once, and the handlers must tolerate a repeat". The other choice, marking first, would lose an event whenever the process died halfway.
+
+The enqueue itself can fail too. The queue is a separate SQLite file, so one database transaction cannot cover both the rows and the job. `Webhooks::Ingest` puts the insert and the enqueue in one `transaction` block (with `requires_new: true`). If the enqueue raises, the rows roll back and the request answers 500, so Kit's retry starts clean. Rails can delay an enqueue until after a commit (`enqueue_after_transaction_commit`), which would defeat that, so the job turns it off. If a job is lost anyway, a later delivery that repeats an id still unprocessed after 5 minutes queues it again.
+
+## Time travel in specs
+
+`travel_to(time) { ... }` from `ActiveSupport::Testing::TimeHelpers` makes `Time.now` return a chosen time inside the block. The replay specs sign a delivery, then travel 300 and 301 seconds ahead to prove the window. `spec/support/time_helpers.rb` includes the helpers and calls `travel_back` after each example.
+
 ## The production image
 
 `src/Dockerfile` builds the image. Thruster listens on port 80 inside the container and forwards to Puma. Test and development gems are left out (`BUNDLE_WITHOUT="development:test"`). `bin/docker-entrypoint` runs `db:prepare` before the server starts, so a fresh volume gets its SQLite files. Everything about the server is in [deploy/README.md](../deploy/README.md).
+
+## Services and the board object
+
+A *service object* is a plain Ruby class in `app/services/` that holds one piece of logic, so controllers stay thin and models stay about one table. `Board::Summary` is one: `Summary.build` reads the database, `Summary.new` takes plain values. Keeping the pure part separate lets a spec run it thousands of times in memory. In TypeScript you would call it a pure function or a view model.
+
+## Helpers
+
+A module in `app/helpers/` whose methods every template can call, for text formats such as dates. `BoardHelper` writes dates in UTC. A helper can be tested by itself with a helper spec, and `format("%.1f s", x)` is Ruby's `sprintf`.
+
+## Layouts per controller
+
+A layout is the frame around a view, with `yield` where the view goes. `layout "board"` in a controller picks `layouts/board.html.erb`. The board layout leaves out `csrf_meta_tags`, which would write a session cookie, and the JavaScript tags, because the page needs no script.
+
+## ERB templates
+
+ERB is HTML with Ruby inside. `<% code %>` runs Ruby and `<%= value %>` prints it with HTML escaping, so `<script>` in an incident title prints as text. Never call `raw` or `html_safe` on text a user or Kit can write.
+
+## `render json:` and the format
+
+`render json: hash` writes the hash as a JSON body. A route can fix the format: `defaults: { format: "html" }` keeps `/` as HTML even when a client sends `Accept: application/json`, and `format: false` stops Rails reading `.json` as a suffix, so `/incidents.json` is matched as one literal path.
+
+## Cache-Control and ETag
+
+`expires_in 0, public: true, must_revalidate: true` sends `Cache-Control: max-age=0, public, must-revalidate`: a cache may keep the page but must ask again each time. Rails adds an `ETag` (a fingerprint of the body). The browser repeats it in `If-None-Match`, and if the body is the same, Rails answers `304 Not Modified` with no body. Only the HTML page benefits: `/incidents.json` carries `generated_at`, which changes every second, so it practically never gets a 304. The page shows the date and not the clock time, so its bytes stay the same all day when nothing changes. Timestamps are written with `getutc.iso8601`, whole seconds and `Z`, because Rails' default JSON time has `.000` and the contract does not.
+
+## Content Security Policy per controller
+
+A CSP is a response header that tells the browser what the page may load. `content_security_policy do |policy| ... end` inside one controller sets it for that controller only. The board says `default-src 'none'` and then lists only its own stylesheet, images and fonts, so no script can run even if text were not escaped. We use no nonce and no session id because the page has no inline code at all. `/admin`, `/up` and the error pages keep Rails' defaults.
+
+## Asset pipeline (Propshaft)
+
+Propshaft serves files from `app/assets` with a fingerprint in the name. The one stylesheet uses CSS custom properties (`--ink`, `--paper`) for colours and a `prefers-color-scheme: dark` block for dark mode. There is no build step.
 
 ## Surprises so far (Rails)
 
@@ -70,3 +138,7 @@ How we write specs here:
 - **Two spec runs, one test database.** The edit hook runs rspec while you run it by hand, and both used the same SQLite file, so one run failed with "table already exists". `rd` now sets `TEST_DATABASE=/tmp/test.sqlite3`, a file inside each container, and `config/database.yml` reads it. The schema loads itself there, so nothing else changed for you.
 - **A build behind a TLS-inspecting proxy.** `bundle install` inside `docker build` fails on the certificate. The Dockerfile accepts an optional build secret with one extra root certificate, used only for that step.
 - **A job class added while the server runs is not seen.** Solid Queue's worker is forked when Puma boots, so a brand new job class made afterwards ends in `Job class could not be resolved`. Restart the container after adding a job. [E1: seen while probing the queue on 2026-11-29.]
+- **Rails parses a JSON body before your controller runs (Slice 1).** [E1: actionpack 8.1.4.1, read in the `./rd` container, and a spec run on 2026-11-29.] `ActionController::Instrumentation#process_action` builds the log payload with `request.filtered_parameters` before any `before_action`. That call parses a valid JSON body. A body that is not JSON is rescued and gives `{}`, so Rails does not answer 400 itself. Without a fix, an unsigned but valid delivery was parsed and the Rails log got a `Parameters:` line with `"first_name" => "Canary2"` (the email was masked by the `:email` filter, but the name and subscriber id were not). The fix is in `WebhooksController`: a `process_action` override that sets `request.request_parameters = {}` before `super`, so Rails finds nothing to parse or log. Specs prove it three ways: a `JSON.parse` spy (never called for an unsigned, stale or wrong-signature body), a capture of the whole Rails log (no `Canary2`, `first_name` or `"events"`), and a text rule in `boundaries_spec.rb`. With the override taken out, 9 request examples fail. Recorded as DIS-days-since-002 (low severity: the contract rule is unchanged, only its mechanism is).
+- **A test-environment trap: `rack-test` always sets `Content-Length`.** To test a body sent with `Transfer-Encoding: chunked` and no length, the spec builds a Rack env with `Rack::MockRequest.env_for`, removes `CONTENT_LENGTH`, and calls `Rails.application.call(env)` directly.
+- **Ruby `$` is not the end of the string.** In a regular expression `^` and `$` match at every line break. A header like `t=...,v1=...` plus a newline would pass the schema's pattern in Ruby. `Webhooks::Signature` uses `\A` and `\z` instead.
+- **A migration rewrites the queue schema file.** Running `bin/rails db:migrate` in development also dumped `db/queue_schema.rb` in a newer format. We restored it with `git checkout`, because changing a Solid Queue file is not part of this slice.

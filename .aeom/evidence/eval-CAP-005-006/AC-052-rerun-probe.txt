@@ -1,0 +1,59 @@
+SNAP before: cause=pending hm=nil classified_at=nil updated_at=2026-11-30T08:09:48.757879Z
+-- waiting 62 s for the rate-limit window --
+== B1: no password / wrong password, no token ==
+OK | GET /admin no auth | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | GET /admin wrong pw | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH form no auth no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json no auth no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | POST _method=patch no auth no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH form wrong pw no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json wrong pw no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json empty pw no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json user root + right pw no token | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+SNAP after-B1: cause=pending hm=nil classified_at=nil updated_at=2026-11-30T08:09:48.757879Z
+-- waiting 62 s for the rate-limit window --
+== B2: tokens; right password, invalid bodies ==
+OK | GET /admin right pw | expected 200 | got 200 | no WWW-Authenticate | body: <!-- BEGIN app/views/layouts/application.html.erb --><!DOCTYPE html> <html lang="en">   <head>     <title>Incidents</tit
+tokens found: public=yes admin_meta=yes admin_form=yes
+OK | PATCH form wrong pw + valid form token + cookie | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json no auth + token from / + cookie | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+OK | PATCH json right pw NO token | expected 422 | got 422 | no WWW-Authenticate | body: <!DOCTYPE html> <html lang="en"> <head>   <meta charset="utf-8" />   <meta name="viewport" content="width=device-width, 
+OK | PATCH form right pw NO token | expected 422 | got 422 | no WWW-Authenticate | body: <!DOCTYPE html> <html lang="en"> <head>   <meta charset="utf-8" />   <meta name="viewport" content="width=device-width, 
+OK | PATCH json right pw + token, cause pending | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/cause"]}
+OK | PATCH form right pw + token, cause blank (menu default) | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/cause"]}
+OK | PATCH json right pw + token, cause empty string | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/cause"]}
+OK | PATCH json right pw + token, minutes -1 | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/human_minutes"]}
+SNAP after-B2: cause=pending hm=nil classified_at=nil updated_at=2026-11-30T08:09:48.757879Z
+-- waiting 62 s for the rate-limit window --
+== B3: more invalid bodies, then the valid writes ==
+OK | PATCH json right pw + token, minutes 10001 | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/human_minutes"]}
+OK | PATCH form right pw + token, minutes abc | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/human_minutes"]}
+OK | PATCH form right pw + token, minutes 10001 | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/human_minutes"]}
+OK | PATCH json right pw + token, extra key | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/evil"]}
+MISMATCH | PATCH json right pw + token, malformed JSON | expected 422 | got 400 | no WWW-Authenticate | body: {"status":400,"error":"Bad Request"}
+OK | PATCH json right pw + token, minutes 12.5 | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":["/human_minutes"]}
+OK | PATCH json right pw + token, array body | expected 422 | got 422 | no WWW-Authenticate | body: {"error":"invalid","paths":[""]}
+SNAP after-B3-invalid: cause=pending hm=nil classified_at=nil updated_at=2026-11-30T08:09:48.757879Z
+OK | PATCH json right pw + token, ours minutes 10000 (upper bound) | expected 200 | got 200 | no WWW-Authenticate | body: {"id":3,"cause":"ours","human_minutes":10000}
+SNAP after-valid-json: cause=ours hm=10000 classified_at=2026-11-30 08:14:58.788148000 UTC +00:00 updated_at=2026-11-30T08:14:58.814086Z
+OK | PATCH form right pw + token, infra minutes 0 (lower bound) | expected 302 | got 302 | no WWW-Authenticate | body: 
+SNAP after-valid-form: cause=infra hm=0 classified_at=2026-11-30 08:15:15.323942000 UTC +00:00 updated_at=2026-11-30T08:15:15.325295Z
+-- waiting 62 s for the rate-limit window --
+== B4: rate limit ==
+MISMATCH | flood 1 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 2 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 3 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 4 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 5 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 6 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 7 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 8 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 9 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 10 GET /admin no auth | expected any | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+MISMATCH | flood 11 GET /admin no auth | expected any | got 429 | no WWW-Authenticate | body: <!DOCTYPE html> <html lang="en"> <head>   <meta charset="utf-8" />   <meta name="viewport" content="width=device-width, 
+MISMATCH | flood 12 GET /admin no auth | expected any | got 429 | no WWW-Authenticate | body: <!DOCTYPE html> <html lang="en"> <head>   <meta charset="utf-8" />   <meta name="viewport" content="width=device-width, 
+OK | right pw inside the flooded window | expected 429 | got 429 | no WWW-Authenticate | body: <!DOCTYPE html> <html lang="en"> <head>   <meta charset="utf-8" />   <meta name="viewport" content="width=device-width, 
+-- waiting 62 s for the rate-limit window --
+OK | right pw after the window (no lockout) | expected 200 | got 200 | no WWW-Authenticate | body: <!-- BEGIN app/views/layouts/application.html.erb --><!DOCTYPE html> <html lang="en">   <head>     <title>Incidents</tit
+OK | PATCH json no auth after the window | expected 401 | got 401 | www-authenticate: Basic realm="Days Since admin" | body: HTTP Basic: Access denied. 
+SNAP end: cause=infra hm=0 classified_at=2026-11-30 08:15:15.323942000 UTC +00:00 updated_at=2026-11-30T08:15:15.325295Z

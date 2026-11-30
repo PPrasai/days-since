@@ -1,0 +1,106 @@
+PASS | valid 1-event delivery -> 200 {"received":1,"duplicates":0} 1545.0ms
+PASS | same delivery again (fresh t) -> 200 {"received":0,"duplicates":1} 385.7ms
+PASS | same delivery, t 5 s old -> 200 {"received":0,"duplicates":1} 379.7ms
+PASS | same event id, different delivery_id -> 200 {"received":0,"duplicates":1} 374.9ms
+PASS | one delivery with the same event twice (received must be 1) -> 200 {"received":1,"duplicates":1} 445.2ms
+PASS | mixed seen + new -> 200 {"received":1,"duplicates":1} 492.9ms
+PASS | unknown event type is recorded -> 200 {"received":1,"duplicates":0} 447.1ms
+PASS | tag_added recorded -> 200 {"received":1,"duplicates":0} 459.0ms
+PASS | stale: t offset -301 s -> 401 {"error":"stale"} 356.8ms
+PASS | stale: t offset +301 s -> 401 {"error":"stale"} 350.2ms
+PASS | stale: t offset -3600 s -> 401 {"error":"stale"} 365.9ms
+PASS | stale: t offset +86400 s -> 401 {"error":"stale"} 357.6ms
+PASS | t 295 s old still accepted -> 200 {"received":1,"duplicates":0} 426.8ms
+PASS | t 295 s in future still accepted -> 200 {"received":1,"duplicates":0} 412.4ms
+PASS | replay of valid delivery signed 301 s ago -> 401 {"error":"stale"} 346.6ms
+PASS | tampered body (1 byte) -> 401 {"error":"bad_signature"} 353.7ms
+PASS | tampered t (-1 s) -> 401 {"error":"bad_signature"} 350.1ms
+PASS | wrong secret -> 401 {"error":"bad_signature"} 344.8ms
+PASS | HMAC over raw body only (no t.) -> 401 {"error":"bad_signature"} 358.0ms
+PASS | missing X-Kit-Signature -> 401 {"error":"bad_signature"} 366.3ms
+PASS | garbled header 'garbage' -> 401 {"error":"bad_signature"} 451.0ms
+PASS | garbled header '' -> 401 {"error":"bad_signature"} 360.6ms
+PASS | garbled header 't=,v1=' -> 401 {"error":"bad_signature"} 356.8ms
+PASS | garbled header 't=1795989364' -> 401 {"error":"bad_signature"} 358.7ms
+PASS | garbled header 'v1=aaaaaaaaaaaaaaaaaaaaaaaaaaa' -> 401 {"error":"bad_signature"} 356.6ms
+PASS | garbled header 't=1795989364,v1=gggggggggggggg' -> 401 {"error":"bad_signature"} 370.1ms
+PASS | garbled header 'T=1795989362,V1=9C7D42E0582D92' -> 401 {"error":"bad_signature"} 375.1ms
+PASS | garbled header 't=1795989362,v1=9c7d42e0582d92' -> 401 {"error":"bad_signature"} 346.0ms
+FAIL | garbled header ' t=1795989362,v1=9c7d42e0582d9' -> 200 {"received":1,"duplicates":0} 438.8ms
+FAIL | garbled header 't=1795989362,v1=9c7d42e0582d92' -> 200 {"received":0,"duplicates":1} 370.2ms
+PASS | garbled header 't=1795989364.5,v1=aaaaaaaaaaaa' -> 401 {"error":"bad_signature"} 345.2ms
+PASS | garbled header 't=-1795989364,v1=aaaaaaaaaaaaa' -> 401 {"error":"bad_signature"} 338.2ms
+PASS | garbled header 'v1=9c7d42e0582d924815015cce7e3' -> 401 {"error":"bad_signature"} 351.5ms
+PASS | garbled header 't=1795989362,v1=9c7d42e0582d92' -> 401 {"error":"bad_signature"} 355.5ms
+PASS | garbled header 't=1795989362,v1=9c7d42e0582d92' -> 401 {"error":"bad_signature"} 369.4ms
+PASS | signed malformed: not JSON -> 400 {"error":"malformed"} 343.1ms
+PASS | signed malformed: JSON scalar 1 -> 400 {"error":"malformed"} 337.4ms
+PASS | signed malformed: JSON null -> 400 {"error":"malformed"} 354.0ms
+PASS | signed malformed: JSON string -> 400 {"error":"malformed"} 348.7ms
+PASS | signed malformed: JSON true -> 400 {"error":"malformed"} 353.0ms
+PASS | signed malformed: JSON array -> 400 {"error":"malformed"} 364.0ms
+PASS | signed malformed: empty body -> 400 {"error":"malformed"} 335.2ms
+PASS | signed malformed: empty object -> 400 {"error":"malformed"} 343.2ms
+PASS | signed malformed: invalid UTF-8 in id -> 400 {"error":"malformed"} 350.9ms
+PASS | signed malformed: invalid UTF-8 in a name, otherwise valid -> 400 {"error":"malformed"} 339.5ms
+PASS | signed malformed: events empty -> 400 {"error":"malformed"} 357.7ms
+PASS | signed malformed: 101 events -> 400 {"error":"malformed"} 367.1ms
+PASS | signed malformed: event id not uuid -> 400 {"error":"malformed"} 391.4ms
+PASS | signed malformed: subscriber id string -> 400 {"error":"malformed"} 422.5ms
+PASS | signed malformed: delivery_id string -> 400 {"error":"malformed"} 378.2ms
+PASS | signed malformed: delivery_id missing -> 400 {"error":"malformed"} 361.8ms
+PASS | signed malformed: event missing type -> 400 {"error":"malformed"} 372.1ms
+PASS | signed malformed: data not object -> 400 {"error":"malformed"} 336.2ms
+PASS | signed malformed: uppercase uuid -> 400 {"error":"malformed"} 356.0ms
+PASS | signed malformed: deeply nested JSON -> 400 {"error":"malformed"} 378.1ms
+PASS | signed malformed: NaN literal -> 400 {"error":"malformed"} 349.8ms
+PASS | signed malformed: trailing garbage after JSON -> 400 {"error":"malformed"} 345.8ms
+PASS | signed malformed: delivery_id float -> 400 {"error":"malformed"} 361.4ms
+PASS | signed malformed: events object not array -> 400 {"error":"malformed"} 341.3ms
+PASS | signed >1 MiB body -> 413 {"error":"too_large"} 345.9ms
+PASS | unsigned >1 MiB body -> 413 {"error":"too_large"} 360.6ms
+PASS | exactly 1 MiB, signed, schema-invalid -> 400 (not 413) -> 400 {"error":"malformed"} 350.7ms
+PASS | 1 MiB + 1 byte, signed -> 413 -> 413 {"error":"too_large"} 391.6ms
+PASS | chunked >1 MiB (no Content-Length) -> 413 {"error":"too_large"} 354.0ms
+PASS | GET /webhooks/kit -> 404/405, not 5xx -> 404 <!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name= 543.9ms
+PASS | PUT /webhooks/kit -> 404/405, not 5xx -> 404 <!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name= 360.8ms
+PASS | PATCH /webhooks/kit -> 404/405, not 5xx -> 404 <!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name= 355.0ms
+PASS | DELETE /webhooks/kit -> 404/405, not 5xx -> 404 <!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name= 327.2ms
+PASS | HEAD /webhooks/kit -> 404/405, not 5xx -> 404  287.6ms
+PASS | OPTIONS /webhooks/kit -> 404/405, not 5xx -> 404 <!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name= 349.2ms
+PASS | valid delivery, Content-Type text/plain -> 200 {"received":1,"duplicates":0} 429.0ms
+PASS | valid delivery, Content-Type application/x-www-form-urlencoded -> 200 {"received":1,"duplicates":0} 466.5ms
+PASS | valid delivery, Content-Type multipart/form-data; boundary=x -> 200 {"received":1,"duplicates":0} 414.2ms
+PASS | valid delivery, Content-Type application/xml -> 200 {"received":1,"duplicates":0} 398.1ms
+PASS | valid delivery, Content-Type None -> 200 {"received":1,"duplicates":0} 560.9ms
+PASS | valid delivery, Content-Type application/json; charset=utf-8 -> 200 {"received":1,"duplicates":0} 430.6ms
+PASS | valid delivery, garbage X-Kit-Delivery header -> 200 {"received":1,"duplicates":0} 423.4ms
+PASS | valid delivery after all the errors still 200 -> 200 {"received":1,"duplicates":0} 469.8ms
+PASS | 10 simultaneous identical deliveries: all 200, exactly one received -> [200, 200, 200, 200, 200, 200, 200, 200, 200, 200] [{'received': 1, 'duplicates': 0}, {'received': 0, 'duplicates': 1}, {'received': 0, 'duplicates': 1}, {'received': 0, 'duplicates': 1}, {'received': 0, 'duplic 0.0ms
+PASS | 8 concurrent overlapping deliveries over 5 ids: received total 5 -> [200, 200, 200, 200, 200, 200, 200, 200] [{'received': 3, 'duplicates': 0}, {'received': 1, 'duplicates': 2}, {'received': 1, 'duplicates': 2}, {'received': 0, 'duplicates': 3}, {'received': 0, 'duplic 0.0ms
+PASS | 50 x 100-event deliveries: 50/50 ok, p50 576 ms, p95 721 ms, max 908 ms ->   0.0ms
+PASS | 100-event delivery replayed -> 100 duplicates -> 200 {"received":0,"duplicates":100} 449.0ms
+
+TOTAL 82 probes, 2 failed; 5121 distinct event ids expected stored
+  FAILED: (False, "garbled header ' t=1795989362,v1=9c7d42e0582d9'", 200, '{"received":1,"duplicates":0}', 438.8)
+  FAILED: (False, "garbled header 't=1795989362,v1=9c7d42e0582d92'", 200, '{"received":0,"duplicates":1}', 370.2)

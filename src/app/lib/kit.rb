@@ -27,8 +27,21 @@ module Kit
     end
   end
 
-  # 5xx, timeouts, connection failures: Kit (or the network) is not answering properly.
-  class Unavailable < Error; end
+  # No Kit connection exists yet, so there is no token to call Kit with. Part A of Slice 4 raises it from
+  # Canary::KitAccess.client; Slice 2 stops raising it once a connection is stored.
+  class NotConnected < Error; end
+
+  # 5xx, timeouts, connection failures: Kit (or the network) is not answering properly. kind says which, when no
+  # HTTP status came back: :timeout (a connect or read timeout) or :no_answer (refused, reset, unknown host). It is
+  # decided from the exception class, never from message text.
+  class Unavailable < Error
+    attr_reader :kind
+
+    def initialize(message = nil, status: nil, kind: nil)
+      super(message, status: status)
+      @kind = kind
+    end
+  end
 
   # A 2xx answer whose body does not match the schema we recorded. paths lists the failing JSON pointers.
   class ShapeDrift < Error

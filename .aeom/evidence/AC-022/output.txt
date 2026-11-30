@@ -1,0 +1,8 @@
+Run options: exclude {live: true}
+webhook latency over 50 deliveries of 100 events (14728 bytes each): p50=0.034s p95=0.065s max=0.634s
+..
+
+Finished in 6.62 seconds (files took 30.3 seconds to load)
+2 examples, 0 failures
+
+EXIT=0

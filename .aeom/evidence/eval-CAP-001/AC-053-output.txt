@@ -1,0 +1,21 @@
+Mon Nov 30 12:35:57 UTC 2026
+Run options: exclude {live: true}
+
+Privacy (QA-07)
+  has no column named like email, payload, raw_body or first_name, and none named fields, in any table
+  checks the column rule itself: a table with email or payload would be caught
+  gives webhook_events exactly the columns of CON-002 section 1, plus id and timestamps
+  hides first_name and fields (and email) in the Rails parameter log filter
+  stores no email or name from a real-shape delivery (the fixture holds both)
+  keeps the email-scan helper honest: it finds a real address and allows only the masked literal
+  what the canary stores (AC-053 data half, QA-07)
+    stores nothing of a Kit 422 message that holds an email and a token-looking string
+    holds no email and no token in any CheckRun, Incident evidence, note or title, even when Kit echoes them back
+  what the board shows of a stored incident (AC-053)
+    shows x@example.com and <redacted> in the evidence block, and neither the email nor the token anywhere
+
+Finished in 2.62 seconds (files took 22.18 seconds to load)
+9 examples, 0 failures
+
+EXIT=0
+Mon Nov 30 12:36:25 UTC 2026

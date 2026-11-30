@@ -92,13 +92,13 @@ RSpec.describe Kit::Client do
     it "raises Kit::Unavailable on an open timeout and on a read timeout" do
       [ Net::OpenTimeout, Net::ReadTimeout ].each do |timeout|
         stub_request(:get, url).to_raise(timeout)
-        expect { client.account }.to raise_error(Kit::Unavailable)
+        expect { client.account }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:timeout), timeout.name }
       end
     end
 
     it "raises Kit::Unavailable when the connection fails" do
       stub_request(:get, url).to_raise(Faraday::ConnectionFailed.new("refused"))
-      expect { client.account }.to raise_error(Kit::Unavailable)
+      expect { client.account }.to raise_error(Kit::Unavailable) { |e| expect(e.kind).to eq(:no_answer) }
     end
 
     it "raises plain Kit::Error for a status the contract does not list (403, 404), never ShapeDrift" do
@@ -131,6 +131,138 @@ RSpec.describe Kit::Client do
       richer["account"]["brand_new_field"] = 1
       stub_request(:get, url).to_return(status: 200, body: richer.to_json)
       expect { client.account }.not_to raise_error
+    end
+  end
+
+  # Slice 4 (CAP-005): the methods the canary checks call. Each one sends the request of CON-001 section 1.1,
+  # parses through its schema, and maps every row of section 2.1 to its error class.
+  describe "canary methods" do
+    let(:json) { { "Content-Type" => "application/json" } }
+    let(:endpoint_list_body) { kit_body("webhook_endpoints_create").fetch("webhook_endpoint").slice("id", "url", "events", "status") }
+
+    # name => [http method, request url, call, fixture name, error-free call result check]
+    let(:specs) do
+      {
+        subscriber_total: [ :get, "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1", -> { client.subscriber_total }, "subscribers_list.total_count" ],
+        subscribers: [ :get, "https://api.kit.com/v4/subscribers", -> { client.subscribers }, "subscribers_list" ],
+        tags: [ :get, "https://api.kit.com/v4/tags", -> { client.tags }, "tags_list" ],
+        webhook_endpoints: [ :get, "https://api.kit.com/v4/webhook_endpoints", -> { client.webhook_endpoints }, "webhook_endpoints_list" ],
+        create_subscriber: [ :post, "https://api.kit.com/v4/subscribers", -> { client.create_subscriber(email: "x@example.com", first_name: "Canary") }, "subscribers_create" ]
+      }
+    end
+
+    it "sends each request with the Bearer token and returns the parsed real body" do
+      specs.each do |name, (verb, url, call, fixture)|
+        status = verb == :post ? 201 : 200
+        stub = stub_request(verb, url).with(headers: { "Authorization" => "Bearer #{token}" })
+          .to_return(status: status, body: kit_body(fixture).to_json, headers: json)
+
+        result = call.call
+
+        expect(stub).to have_been_requested.once, "#{name} did not send #{verb} #{url}"
+        expect(client.last_status).to eq(status)
+        expect(result).to be_a(name == :subscriber_total ? Integer : Hash)
+        WebMock.reset!
+      end
+    end
+
+    it "returns pagination.total_count from subscriber_total" do
+      stub_request(:get, "https://api.kit.com/v4/subscribers?include_total_count=true&per_page=1")
+        .to_return(status: 200, body: kit_body("subscribers_list.total_count").to_json)
+
+      expect(client.subscriber_total).to eq(kit_body("subscribers_list.total_count").dig("pagination", "total_count"))
+    end
+
+    it "sends the after cursor from subscribers(after:)" do
+      stub = stub_request(:get, "https://api.kit.com/v4/subscribers").with(query: { "after" => "NDQxMjIwNjEwMw==" })
+        .to_return(status: 200, body: kit_body("subscribers_list").to_json)
+
+      client.subscribers(after: "NDQxMjIwNjEwMw==")
+
+      expect(stub).to have_been_requested.once
+    end
+
+    it "sends the JSON body of create_subscriber and returns the subscriber" do
+      stub = stub_request(:post, "https://api.kit.com/v4/subscribers")
+        .with(body: { "email_address" => "x@example.com", "first_name" => "Canary" }.to_json, headers: { "Content-Type" => "application/json" })
+        .to_return(status: 201, body: kit_body("subscribers_create").to_json)
+
+      result = client.create_subscriber(email: "x@example.com", first_name: "Canary")
+
+      expect(stub).to have_been_requested.once
+      expect(result.dig("subscriber", "id")).to eq(kit_body("subscribers_create").dig("subscriber", "id"))
+    end
+
+    it "returns the endpoints of webhook_endpoints when the list holds one" do
+      body = { "webhook_endpoints" => [ endpoint_list_body ], "pagination" => { "has_next_page" => false } }
+      stub_request(:get, "https://api.kit.com/v4/webhook_endpoints").to_return(status: 200, body: body.to_json)
+
+      expect(client.webhook_endpoints["webhook_endpoints"].first).to include("id" => 6030, "status" => "active")
+    end
+
+    it "raises ShapeDrift with the missing key in the path when a listed field goes (every method)" do
+      drifts = {
+        subscriber_total: ->(b) { b["pagination"].delete("total_count") },
+        subscribers: ->(b) { b.delete("pagination") },
+        tags: ->(b) { b["tags"].first.delete("name") },
+        webhook_endpoints: ->(b) { b["webhook_endpoints"] = [ { "id" => 1, "url" => "u", "events" => [] } ] },
+        create_subscriber: ->(b) { b["subscriber"].delete("state") }
+      }
+      specs.each do |name, (verb, url, call, fixture)|
+        body = kit_body(fixture).deep_dup
+        drifts.fetch(name).call(body)
+        stub_request(verb, url).to_return(status: verb == :post ? 201 : 200, body: body.to_json)
+
+        expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).not_to be_empty }
+        WebMock.reset!
+      end
+    end
+
+    it "maps every CON-001 section 2.1 row on every new method" do
+      specs.each do |name, (verb, url, call, _fixture)|
+        stub_request(verb, url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+        expect { call.call }.to raise_error(Kit::Unauthorized, /invalid/), "#{name} 401"
+
+        stub_request(verb, url).to_return(status: 422, body: kit_body("subscribers_create.422").to_json)
+        expect { call.call }.to raise_error(Kit::Unprocessable, /Email address can't be blank; Email address is invalid/), "#{name} 422"
+
+        stub_request(verb, url).to_return(status: 429, body: "<html>", headers: { "Retry-After" => "17" })
+        expect { call.call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(17) }
+
+        stub_request(verb, url).to_return(status: 429, body: "")
+        expect { call.call }.to raise_error(Kit::RateLimited) { |e| expect(e.retry_after).to eq(60) }
+
+        stub_request(verb, url).to_return(status: 503, body: "")
+        expect { call.call }.to raise_error(Kit::Unavailable, /503/), "#{name} 503"
+
+        stub_request(verb, url).to_raise(Faraday::TimeoutError)
+        expect { call.call }.to raise_error(Kit::Unavailable), "#{name} timeout"
+
+        stub_request(verb, url).to_raise(Faraday::ConnectionFailed.new("refused"))
+        expect { call.call }.to raise_error(Kit::Unavailable), "#{name} refused"
+
+        stub_request(verb, url).to_return(status: 200, body: "<html>maintenance</html>")
+        expect { call.call }.to raise_error(Kit::ShapeDrift) { |e| expect(e.paths).to eq([ "" ]) }
+        WebMock.reset!
+      end
+    end
+
+    it "counts every call in Kit::RateCounter, so rate_budget has something to read" do
+      store = ActiveSupport::Cache::MemoryStore.new
+      allow(Rails).to receive(:cache).and_return(store)
+      freeze_time do
+        stub_request(:get, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_list").to_json)
+
+        3.times { client.tags }
+
+        expect(Kit::RateCounter.counts_for_last_hour.values.sum).to eq(3)
+      end
+    end
+  end
+
+  describe "Kit::NotConnected" do
+    it "is a Kit::Error, so a check can rescue every Kit failure in one line" do
+      expect(Kit::NotConnected.ancestors).to include(Kit::Error)
     end
   end
 end

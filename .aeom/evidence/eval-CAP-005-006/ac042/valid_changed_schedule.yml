@@ -1,0 +1,61 @@
+version: 1
+app:
+  name: Milestone Confetti
+  launch_date: '2026-11-30'
+  milestone_tag: milestone-reader
+endpoints:
+- kit.account.get
+- kit.subscribers.list
+- kit.subscribers.list_total
+- kit.tags.list
+- kit.webhook_endpoints.list
+events:
+- subscriber.created
+milestones:
+- 100
+- 1000
+- 1337
+checks:
+- id: contract_drift
+  class: Canary::Checks::ContractDrift
+  priority: must
+  triggers:
+  - schedule
+  schedule: every day at 4am
+  timeout_s: 60
+- id: webhook_round_trip
+  class: Canary::Checks::WebhookRoundTrip
+  priority: must
+  triggers:
+  - schedule
+  schedule: every day at 3:10am
+  timeout_s: 180
+- id: signature_replay
+  class: Canary::Checks::SignatureReplay
+  priority: must
+  triggers:
+  - schedule
+  schedule: every day at 3:20am
+  timeout_s: 60
+- id: token_health
+  class: Canary::Checks::TokenHealth
+  priority: must
+  triggers:
+  - schedule
+  schedule: every hour
+  timeout_s: 60
+- id: milestone_correctness
+  class: Canary::Checks::MilestoneCorrectness
+  priority: must
+  triggers:
+  - schedule
+  - event
+  schedule: every day at 3:30am
+  timeout_s: 60
+- id: rate_budget
+  class: Canary::Checks::RateBudget
+  priority: should
+  triggers:
+  - schedule
+  schedule: every hour at minute 40
+  timeout_s: 30

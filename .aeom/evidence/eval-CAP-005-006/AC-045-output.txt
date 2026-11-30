@@ -1,0 +1,10 @@
+$ bash rd bundle exec rspec spec/canary/checks/rate_budget_spec.rb
+Run options: exclude {live: true}
+.........
+
+Finished in 1.05 seconds (files took 31.53 seconds to load)
+9 examples, 0 failures
+
+EXIT=0
+
+$ (supporting) rspec spec/canary/checks/rate_budget_spec.rb spec/lib/kit/rate_counter_spec.rb: 16 examples, 0 failures, EXIT=0 (run 07:26Z)

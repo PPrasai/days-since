@@ -1,0 +1,9 @@
+Mon Nov 30 12:40:59 UTC 2026
+contract_drift           error 1573ms incident 2
+webhook_round_trip       error 0ms incident 3
+signature_replay         error 0ms incident 4
+token_health             error 0ms incident 5
+milestone_correctness    error 0ms incident 6
+rate_budget              pass  38ms
+EXIT=0
+Mon Nov 30 12:41:18 UTC 2026

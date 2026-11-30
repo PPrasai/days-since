@@ -46,6 +46,9 @@ RSpec.configure do |config|
   # instead of true.
   config.use_transactional_fixtures = true
 
+  # The admin rate limit counts in the controller cache store (a memory store in test). Start each example at zero.
+  config.before { ActionController::Base.cache_store.clear }
+
   # You can uncomment this line to turn off ActiveRecord support entirely.
   # config.use_active_record = false
 

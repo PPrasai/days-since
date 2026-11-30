@@ -8,6 +8,10 @@ default: &default
   adapter: sqlite3
   max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
   timeout: 5000
+  # Write transactions take the write lock when they begin (Rails 8 does this by default; written here so it stays).
+  # Canary::IncidentRecorder relies on it: its "is one open?" lookup and its insert then cannot interleave with
+  # another writer.
+  default_transaction_mode: immediate
 
 # Development has a queue database too, so Solid Queue can run inside Puma (SPEC section 5.4).
 # It is a separate file because Solid Queue writes to it all the time.

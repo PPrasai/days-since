@@ -1,0 +1,23 @@
+=== manifest: shipped
+BOOTED: contract_drift,webhook_round_trip,signature_replay,token_health,milestone_correctness,rate_budget
+EXIT=0
+=== manifest: bad_three
+/app/app/services/canary/manifest.rb:61:in 'Canary::Manifest.load': Invalid app manifest (/app/config/app_manifest.yml): check signature_replay: object at `/checks/2` is missing required properties: schedule; check token_health: class Canary::Checks::NoSuchCheck does not exist; check token_health: class must be Canary::Checks::TokenHealth, not Canary::Checks::NoSuchCheck; endpoint kit.broadcasts.list: not in endpoints.json (external_deps.json) (Canary::Manifest::Invalid)
+	from /app/app/services/canary/manifest.rb:48:in 'Canary::Manifest.boot!'
+	from /app/config/initializers/canary_manifest.rb:5:in 'block in <main>'
+EXIT=1
+=== manifest: bad_class
+/app/app/services/canary/manifest.rb:61:in 'Canary::Manifest.load': Invalid app manifest (/app/config/app_manifest.yml): check rate_budget: class Canary::Checks::Imaginary does not exist; check rate_budget: class must be Canary::Checks::RateBudget, not Canary::Checks::Imaginary (Canary::Manifest::Invalid)
+	from /app/app/services/canary/manifest.rb:48:in 'Canary::Manifest.boot!'
+	from /app/config/initializers/canary_manifest.rb:5:in 'block in <main>'
+EXIT=1
+=== manifest: bad_schedule
+/app/app/services/canary/manifest.rb:61:in 'Canary::Manifest.load': Invalid app manifest (/app/config/app_manifest.yml): check contract_drift: object at `/checks/0` is missing required properties: schedule (Canary::Manifest::Invalid)
+	from /app/app/services/canary/manifest.rb:48:in 'Canary::Manifest.boot!'
+	from /app/config/initializers/canary_manifest.rb:5:in 'block in <main>'
+EXIT=1
+=== manifest: bad_endpoint
+/app/app/services/canary/manifest.rb:61:in 'Canary::Manifest.load': Invalid app manifest (/app/config/app_manifest.yml): endpoint kit.not.real: not in endpoints.json (external_deps.json) (Canary::Manifest::Invalid)
+	from /app/app/services/canary/manifest.rb:48:in 'Canary::Manifest.boot!'
+	from /app/config/initializers/canary_manifest.rb:5:in 'block in <main>'
+EXIT=1

@@ -1,0 +1,1 @@
+{"delivery_id":19473722,"events":[{"id":"80d693f3-e779-4867-9792-ebeed2dad527","data":{"subscriber":{"id":4412206103,"state":"active","fields":{},"created_at":"2026-11-29T14:10:58Z","first_name":"Canary2","email_address":"canary@example.com"}},"type":"subscriber.created","created":"2026-11-29T14:10:59Z"}]}

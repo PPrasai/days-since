@@ -39,9 +39,33 @@ The 429 body has never been captured, so the client looks only at the status and
 
 Every spec that needs a Kit answer reads it from `fixtures/external/kit/` through `kit_body("account_get")`. These files are locked and are never edited by hand. They were captured by `check_fixtures capture` from the real API. Where a spec needs a broken answer, it copies the real body and removes one field, so the broken case is still based on reality.
 
+## The five calls the canary makes (Slice 4)
+
+`Kit::Client` gained `subscriber_total`, `subscribers`, `tags`, `webhook_endpoints` and `create_subscriber`. Each has its own schema in `config/contracts/`, copied from the frozen contract. The four `GET` calls are the ones `contract_drift` compares with the real captures. When a field is missing, the error names the field itself, for example `/account/plan/on_trial`, and never reads a value. New fields from Kit are not drift: a schema is a lower bound. The real list of webhook endpoints was captured before our endpoint existed, so its list fixture is empty. Specs build the list entry from the create fixture, which holds endpoint 6030.
+
 ## Rate limits [E2]
 
 120 requests a minute per API key and 600 a minute per OAuth token. The app makes far fewer than 100 calls a day. No rate-limit headers were seen on 2xx responses [E1].
+
+## Webhooks: how a delivery is signed (Slice 1)
+
+Kit sends a `POST` to our endpoint with four headers: `User-Agent: Kit-Webhooks/2.0`, `Content-Type: application/json`, `X-Kit-Delivery: <number>` and `X-Kit-Signature: t=<unix seconds>,v1=<64 hex digits>`.
+
+The signature is `v1 = hex(HMAC-SHA256(secret, "<t>.<raw body>"))`. HMAC is a keyed hash: only someone who knows the secret can produce a matching value for a given body. The spike tested two schemes on the two real deliveries: the one above matched 2 of 2, and a hash of the body alone (without `t.`) matched 0 of 2 [E1 SPK-days-since-001]. So we hash `t`, a dot and the exact bytes.
+
+Our rules (CON-days-since-002), in the order the code applies them:
+
+1. A body over 1 MiB is refused with 413 before anything else.
+2. A missing or badly shaped signature header is 401 `bad_signature`.
+3. If `t` is more than 300 seconds away from now, in either direction, it is 401 `stale`. This is the replay defence: an old copy of a good delivery is useless after five minutes. The window is checked before the hash, so a replay costs us no hashing.
+4. Otherwise we compute the HMAC and compare it with `ActiveSupport::SecurityUtils.secure_compare`. A normal `==` stops at the first different character, and the time it takes can leak how much of a guess was right. A constant-time compare takes the same time either way.
+5. Only then is the body parsed. Bad JSON or the wrong shape is 400 `malformed`.
+
+The event id (`events[].id`, a UUID) is the key we de-duplicate on, not the `X-Kit-Delivery` number. Kit's retry behaviour is not documented (PO A-05), and a retried delivery might carry the same events under a new delivery number. The event id is the stable part. The first time we see an id we store a row and queue a job. Every later time it is a "duplicate": counted in the answer and ignored.
+
+During a secret rotation Kit can show a previous secret. If `KIT_WEBHOOK_SECRET_PREVIOUS` is set, a signature that matches either secret is accepted. An empty secret is never used: an empty HMAC key would let anyone sign a delivery.
+
+The real deliveries are `fixtures/external/kit/webhooks/subscriber_created.json` and `subscriber_tag_added.json`. In the stored copy the email is masked, so the captured `v1` no longer matches the body, and tests re-sign the body with the test secret `test_webhook_secret`. One fixed example in CON-days-since-002 section 5 (the "test vector") is checked by `spec/lib/webhooks/signature_spec.rb`: signing the 307-byte `subscriber_created` body at `t=1795961459` must give `5294329f...e334d`.
 
 ## Surprises so far
 

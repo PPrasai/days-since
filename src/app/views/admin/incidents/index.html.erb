@@ -1,0 +1,25 @@
+<% content_for :title, "Incidents" %>
+<main class="admin">
+  <h1>Incidents</h1>
+  <% if @incidents.empty? %>
+    <p>No incidents yet.</p>
+  <% end %>
+  <% @incidents.each do |incident| %>
+    <article class="incident">
+      <h2><%= incident.title %></h2>
+      <p>
+        <%= incident.check_id %>, <%= incident.state %>,
+        cause: <%= incident.cause || "none yet" %>,
+        human minutes: <%= incident.human_minutes || "not set" %>
+      </p>
+      <p><%= incident.note %></p>
+      <%= form_with url: admin_incident_path(incident), method: :patch, local: true do |form| %>
+        <%= form.label :cause, "Cause", for: "cause_#{incident.id}" %>
+        <%= form.select :cause, Incident::CAUSES - [ "pending" ], { selected: (incident.cause unless incident.cause == "pending"), include_blank: "Choose a cause" }, id: "cause_#{incident.id}" %>
+        <%= form.label :human_minutes, "Human minutes", for: "minutes_#{incident.id}" %>
+        <%= form.number_field :human_minutes, value: incident.human_minutes, min: 0, max: 10_000, id: "minutes_#{incident.id}" %>
+        <%= form.submit "Save" %>
+      <% end %>
+    </article>
+  <% end %>
+</main>

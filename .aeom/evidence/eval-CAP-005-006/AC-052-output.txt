@@ -1,0 +1,17 @@
+$ bash rd bundle exec rspec spec/requests/admin_incidents_spec.rb
+Run options: exclude {live: true}
+.......................
+
+Finished in 2.98 seconds (files took 31.31 seconds to load)
+23 examples, 0 failures
+
+EXIT=0
+
+$ (supporting, sprint test 41) bash rd bundle exec rspec spec/requests/csrf_spec.rb
+Run options: exclude {live: true}
+....
+
+Finished in 2.56 seconds (files took 31.81 seconds to load)
+4 examples, 0 failures
+
+EXIT=0

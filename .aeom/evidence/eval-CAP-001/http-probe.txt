@@ -1,0 +1,38 @@
+== Mon Nov 30 12:43:42 UTC 2026
+-- HEAD /
+HTTP/1.1 200 OK
+x-content-type-options: nosniff
+content-type: text/html; charset=utf-8
+cache-control: max-age=0, public, must-revalidate
+etag: W/"ea8b0f8b8408c961330ee204fdf6c6a5"
+content-security-policy: default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+content-length: 0
+body bytes: 0
+-- HEAD /incidents.json
+HTTP/1.1 200 OK
+x-content-type-options: nosniff
+content-type: application/json; charset=utf-8
+cache-control: max-age=0, public, must-revalidate
+etag: W/"60e8453d4f36daf87013ecfcd62db259"
+content-security-policy: default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+content-length: 0
+body bytes: 0
+-- GET /nope: 404 text/html; charset=UTF-8
+-- GET /incidents: 404 text/html; charset=UTF-8
+-- GET /incidents.xml: 404 text/html; charset=UTF-8
+-- GET /index.json: 404 text/html; charset=UTF-8
+-- GET /?x=<script>: 400 
+-- GET / Accept json: 200 text/html; charset=utf-8
+-- ETag W/"ea8b0f8b8408c961330ee204fdf6c6a5"; conditional GET: 304 size=0
+-- JSON ETag W/"adfdccfcd2eea424b9a4e9109d389742"; conditional: 200
+-- Safari15 UA /: 200
+-- GET /up headers
+HTTP/1.1 200 OK
+cache-control: max-age=0, private, must-revalidate
+-- GET /admin headers
+HTTP/1.1 401 Unauthorized
+cache-control: no-store
+www-authenticate: Basic realm="Days Since admin"
+-- / set-cookie count: 0
+-- json set-cookie count: 0
+-- POST / : 404

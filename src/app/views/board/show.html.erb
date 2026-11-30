@@ -1,8 +1,120 @@
 <% content_for :title, "Days Since" %>
-<main class="board">
+<% signs = @summary.signs %>
+<% month = @summary.month %>
+<% timeline = @summary.timeline %>
+<header class="board-header">
   <h1>Days Since</h1>
-  <p class="lede">Days since Kit surprised us: a public page, coming soon, that shows how a small Kit app stays healthy with almost no human time.</p>
-  <footer>
-    <p>Days Since is independent, not made by Kit.</p>
-  </footer>
+  <p class="lede">A small Kit app that watches itself, in public. As of <%= board_date(@summary.now) %> (UTC).</p>
+</header>
+
+<main class="board">
+  <div class="signs">
+    <% signs.each do |name, sign| %>
+      <section class="sign" data-sign="<%= name %>" data-state="<%= sign.state %>" aria-label="<%= sign_name(sign_title(name), sign.days, sign.state) %>">
+        <h2 class="sign-title"><%= sign_title(name) %></h2>
+        <p class="sign-count"><span class="sign-days"><%= sign.days %></span> <span class="sign-unit"><%= sign.days == 1 ? "day" : "days" %></span></p>
+        <p class="sign-state"><%= sign.state %></p>
+        <p class="sign-since">since <time datetime="<%= board_iso(sign.reset_at) %>"><%= board_date(sign.reset_at) %></time></p>
+      </section>
+    <% end %>
+  </div>
+
+  <% if @summary.connection == :not_connected %>
+    <p class="connection" data-connection="not_connected">Kit not connected. Checks that call Kit report error until it is.</p>
+  <% end %>
+
+  <section class="checks-block">
+    <h2>Checks</h2>
+    <ul class="checks">
+      <% @summary.checks.each do |row| %>
+        <li class="check" data-check-id="<%= row.id %>">
+          <span class="check-id"><%= row.id %></span>
+          <span class="check-priority"><%= row.priority %></span>
+          <% status_key, status_text = check_status(row, @summary.connection) %>
+          <span class="check-status" data-status="<%= status_key %>"><%= status_text %></span>
+          <% if row.ran_at %>
+            <time class="check-time" datetime="<%= board_iso(row.ran_at) %>"><%= board_datetime(row.ran_at) %></time>
+            <% if row.duration_ms %><span class="check-duration"><%= check_duration(row.duration_ms) %></span><% end %>
+          <% end %>
+        </li>
+      <% end %>
+    </ul>
+  </section>
+
+  <section class="month">
+    <h2>This month</h2>
+    <p class="month-label"><%= month_name(month.fetch("label")) %></p>
+    <dl class="facts">
+      <dt>Incidents</dt>
+      <dd class="month-incidents"><%= month.fetch("incidents") %></dd>
+      <dt>Median time to fix</dt>
+      <dd class="month-median"><%= month.fetch("median_ttf_minutes") ? time_to_fix(month.fetch("median_ttf_minutes")) : "no fixes yet" %></dd>
+      <dt>Human minutes</dt>
+      <dd class="month-human"><%= human_minutes_text(month.fetch("human_minutes")) %></dd>
+    </dl>
+  </section>
+
+  <section class="timeline-block">
+    <h2>Timeline</h2>
+    <% if timeline.empty? %>
+      <p class="timeline-empty">No incidents yet.</p>
+    <% else %>
+      <ol class="timeline">
+        <% timeline.each do |entry| %>
+          <li class="incident" data-incident-id="<%= entry.id %>">
+            <h3 class="incident-title"><%= entry.title %></h3>
+            <p class="incident-meta">
+              <time datetime="<%= board_iso(entry.opened_at) %>"><%= board_date(entry.opened_at) %></time>,
+              <span class="incident-check"><%= entry.check_id %></span>
+              <% if entry.found_while_building %><span class="incident-building">found while building</span><% end %>
+            </p>
+            <dl class="facts">
+              <dt>Cause</dt>
+              <dd class="incident-cause"><%= cause_label(entry.cause) %></dd>
+              <dt>Time to fix</dt>
+              <dd class="incident-fix"><%= time_to_fix(entry.ttf_minutes) %></dd>
+              <dt>Human minutes</dt>
+              <dd class="incident-human"><%= human_minutes_text(entry.human_minutes) %></dd>
+            </dl>
+            <p class="incident-note"><%= entry.note %></p>
+            <% if entry.github_issue_url.present? %>
+              <% if github_issue_link?(entry.github_issue_url) %>
+                <p class="incident-issue"><a href="<%= entry.github_issue_url %>" rel="noopener">The GitHub issue</a></p>
+              <% else %>
+                <p class="incident-issue">Issue: <%= entry.github_issue_url %></p>
+              <% end %>
+            <% end %>
+            <% if entry.evidence.present? %>
+              <details class="incident-evidence">
+                <summary>Evidence</summary>
+                <pre><%= JSON.pretty_generate(entry.evidence) %></pre>
+              </details>
+            <% end %>
+          </li>
+        <% end %>
+      </ol>
+    <% end %>
+  </section>
+
+  <section class="how">
+    <h2>How this works</h2>
+    <p>Six checks run on a schedule.</p>
+    <ul>
+      <li>contract_drift asks Kit its read-only questions and compares each answer with the shape we recorded.</li>
+      <li>webhook_round_trip adds a canary subscriber and waits up to two minutes for Kit's webhook to arrive.</li>
+      <li>signature_replay sends our own webhook address a forged, a stale and a replayed delivery, then a good one.</li>
+      <li>token_health asks Kit who we are with the current token and renews the token before it runs out.</li>
+      <li>milestone_correctness checks that every subscriber milestone we passed was tagged once.</li>
+      <li>rate_budget checks that we stay under half of Kit's call limit.</li>
+    </ul>
+    <p>A failing check opens one incident. The next pass closes it. The owner then says whose fault it was.</p>
+    <p>Kit causes reset the Kit sign, and our code and infrastructure reset ours. An incident nobody has classified yet puts both signs on investigating, without resetting them. One that recovers before it is classified closes as cause pending and resets nothing.</p>
+    <p>Counts are whole UTC days, as of the date shown above.</p>
+    <p>When one count read from Kit covers several new subscribers, the first processed one is called the milestone reader. Kit does not say which one was the m-th, so this is an approximation.</p>
+    <p>Human minutes are entered by the owner. Notes are made from fixed templates. The same data is at <a href="/incidents.json">/incidents.json</a>.</p>
+  </section>
 </main>
+
+<footer class="board-footer">
+  <p>Days Since is independent, not made by Kit.</p>
+</footer>

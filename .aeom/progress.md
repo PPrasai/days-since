@@ -1,0 +1,9 @@
+# Build progress log
+
+Appended by build_session.py end. Newest last.
+
+## 2026-11-30T13:07:59+00:00 — session #1 (claude)
+
+Gate full green (.aeom/evidence/gate-full-20261130T130759Z.json).
+
+Slices 0,1,4A,5 built+evaluated, gate green, 15/29 must pass. Slices 1,4A,5 staged not committed (owner D-1). Next needs owner: D-1 commit/push, D-2 token spend for Slice 2, D-4 seed, D-6 VPS setup, D-11 deploy blocker for unbuilt checks. See HANDOFF section 0.

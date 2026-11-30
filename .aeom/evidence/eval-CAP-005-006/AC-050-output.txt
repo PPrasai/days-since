@@ -1,0 +1,22 @@
+$ bash rd bundle exec rspec spec/canary/incident_recorder_spec.rb
+Run options: exclude {live: true}
+...................
+
+Finished in 41.82 seconds (files took 33.43 seconds to load)
+19 examples, 0 failures
+
+EXIT=0
+
+$ bash rd bundle exec rspec spec/canary/incident_recorder_spec.rb --tag property --format documentation
+Run options:
+  include {property: true}
+  exclude {live: true}
+
+Canary::IncidentRecorder
+  property: generated histories
+    keeps every section 2.1 rule over 200 generated histories
+
+Finished in 38.75 seconds (files took 32.45 seconds to load)
+1 example, 0 failures
+
+EXIT=0

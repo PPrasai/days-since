@@ -1,0 +1,7 @@
+Run options: exclude {live: true}
+.............................................
+
+Finished in 4.15 seconds (files took 29.7 seconds to load)
+45 examples, 0 failures
+
+EXIT=0

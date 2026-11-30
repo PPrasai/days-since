@@ -10,8 +10,9 @@ rails.pprasai.io {
 	import logs days-since
 	encode zstd gzip
 	# Kit posts webhooks here, so keep the body limit small: deliveries are well under 1 MiB (CON-002).
+	# 1MiB is 1,048,576 bytes, the contract limit. The app answers the exact CON-002 section 2.1 rows itself (413 too_large).
 	request_body /webhooks/* {
-		max_size 1MB
+		max_size 1MiB
 	}
 	reverse_proxy 127.0.0.1:8003
 }
