@@ -878,6 +878,35 @@
       "by": "evaluator:claude-opus-5-5",
       "evidence": ".aeom/evidence/eval-CAP-final/eval-CAP-final-20261201T0710Z.md",
       "notes": "Owner-pasted output of the 06:24Z run proves integer total_count=2 and tagged_at; the 201 is not asserted or printed (any 2xx passes). Fix: print and require tag_status=201; untag Canary before re-run."
+    },
+    "AC-001": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-12-01T07:50:04+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-final2/eval-CAP-final2-20261201T0750Z.md",
+      "notes": "Production board at 390/1280: both signs whole days ok, 6 manifest rows with result+time, both seeds cause Kit found while building, month block, how-this-works, footer, 0 console errors. Given established on prod, not localhost (canary:run_all would write to Kit)."
+    },
+    "AC-043": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "live_passed": true,
+      "last_run": "2026-12-01T07:50:05+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-final2/live_freshness.txt",
+      "notes": "live_checks.sh freshness OK exit 0 at 2026-12-01T07:49:05Z; all 5 must checks ran 03:00-07:44Z. Report: eval-CAP-final2-20261201T0750Z.md"
+    },
+    "AC-023": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "live_passed": true,
+      "last_run": "2026-12-01T08:11:54+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-final2/ac023-prod-log.txt",
+      "notes": "Round trip pass 2026-12-01T07:37:34Z (5178 ms; subscriber.created recorded well within 120 s; board shows pass; live_checks.sh round_trip OK), see eval-CAP-final2-20261201T0750Z.md. Prod log: Kit delivery POST /webhooks/kit 200 in 77 ms at 07:37:38.175Z (<1 s). Given names endpoint 6030; the run used endpoint 6153, which replaced 6030 (6030 was API-key-made and invisible to OAuth, DIS-days-since-005, owner D-19 option a). The 401 lines at 07:37:38.182Z, 07:38:20Z, 07:40:38Z are old endpoint 6030 still delivering with the old secret, rejected by the signature check as designed; owner should delete 6030 in Kit. Owner may update the given's endpoint id at the next ACC revision."
     }
   }
 }

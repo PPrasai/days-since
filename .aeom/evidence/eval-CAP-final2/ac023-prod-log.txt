@@ -1,0 +1,5 @@
+Owner-pasted production log, 2026-12-01 (VPS, docker compose logs app, grep webhooks/kit). No secrets.
+07:37:38.175Z POST /webhooks/kit status=200 dur=77ms  remote 18.218.244.8 UA Kit-Webhooks/2.0   <- the delivery for the 07:37 round trip (endpoint 6153)
+07:37:38.182Z POST /webhooks/kit status=401 dur=12ms  remote 18.220.98.201  (same body size 331)
+07:38:20Z and 07:40:38Z: two more 401 retries from 18.220.10.221 (same size 331)
+Reading: the 200 in 77 ms satisfies "answers 200 in under 1 s". The 401s are most likely the OLD endpoint 6030 (API-key-made, old secret) delivering the same event; our signature check rejects it, Kit retries. Fix: delete endpoint 6030 in the Kit dashboard.

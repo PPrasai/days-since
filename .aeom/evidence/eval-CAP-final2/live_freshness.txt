@@ -1,0 +1,4 @@
+2026-12-01T07:49:05Z
+freshness: checking https://rails.pprasai.io/incidents.json
+freshness: OK (every must check ran within 26 h)
+exit=0

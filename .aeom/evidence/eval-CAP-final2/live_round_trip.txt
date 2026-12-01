@@ -1,0 +1,5 @@
+2026-12-01T07:49:04Z
+round_trip: checking https://rails.pprasai.io/incidents.json
+round_trip: OK (webhook_round_trip passed within 26 h)
+round_trip: the 'answered 200 in under 1 s' clause of AC-023 is read by the owner in the request log
+exit=0
