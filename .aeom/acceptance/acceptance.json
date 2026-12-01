@@ -532,7 +532,7 @@
       "title": "Kit rate limiting, an outage or a refusal (kit-api-v4 429, 5xx, timeout, 422) during a check shows, not a pass",
       "given": "WHILE Kit answers 429 (status only), 503, or times out, or answers 422 to the round trip's subscriber create (fixture subscribers_create.422.json)",
       "when": "WHEN contract_drift, token_health or webhook_round_trip runs",
-      "then": "THE SYSTEM SHALL record the check as error (or fail, for the 422) with the status, the timeout or Kit's 422 message in the evidence, open one incident, and the board SHALL show the check as error, never as pass and never blank",
+      "then": "THE SYSTEM SHALL record the check as error (or fail, for the 422) with the status or the timeout in the evidence (for the 422: the HTTP status 422 and the error class `rejected`, never Kit's message text), open one incident, and the board SHALL show the check as error, never as pass and never blank",
       "steps": [
         "bash rd bundle exec rspec spec/canary/checks/error_states_spec.rb"
       ],
@@ -852,13 +852,13 @@
       "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
     },
     "AC-044": {
-      "passes": false,
+      "passes": true,
       "fail_count": 1,
       "first_verdict": "fail",
-      "last_run": "2026-11-30T21:51:14+00:00",
+      "last_run": "2026-12-01T09:09:08+00:00",
       "by": "evaluator:claude-opus-5-5",
-      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md",
-      "notes": "422 round-trip evidence lacks Kit's 422 message required by frozen then and CON-001; spec asserts its absence"
+      "evidence": ".aeom/evidence/AC-044/output.txt",
+      "notes": "Re-frozen wording (CR-days-since-001, ACC v0.2.1): 422 evidence = http_status 422 + failure rejected, no Kit message; spec asserts it. 28 examples, 0 failures, exit 0"
     },
     "AC-006": {
       "passes": true,
@@ -907,6 +907,15 @@
       "by": "evaluator:claude-opus-5-5",
       "evidence": ".aeom/evidence/eval-CAP-final2/ac023-prod-log.txt",
       "notes": "Round trip pass 2026-12-01T07:37:34Z (5178 ms; subscriber.created recorded well within 120 s; board shows pass; live_checks.sh round_trip OK), see eval-CAP-final2-20261201T0750Z.md. Prod log: Kit delivery POST /webhooks/kit 200 in 77 ms at 07:37:38.175Z (<1 s). Given names endpoint 6030; the run used endpoint 6153, which replaced 6030 (6030 was API-key-made and invisible to OAuth, DIS-days-since-005, owner D-19 option a). The 401 lines at 07:37:38.182Z, 07:38:20Z, 07:40:38Z are old endpoint 6030 still delivering with the old secret, rejected by the signature check as designed; owner should delete 6030 in Kit. Owner may update the given's endpoint id at the next ACC revision."
+    },
+    "AC-003": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-12-01T08:57:55+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-AC-003/eval-AC-003-20261201T0858Z.md",
+      "notes": "Real run on the DEV Kit connection (owner option A, D-2): both signs investigating with counts unchanged -> only Kit investigating after /admin classify -> Kit 0 days, incident 13 closed, cause kit, ttf 2 min. Dev refresh token spent once."
     }
   }
 }

@@ -1,0 +1,110 @@
+{
+    "generated_at": "2026-12-01T08:56:23Z",
+    "launch_date": "2026-11-30",
+    "signs": {
+        "kit": {
+            "days": 2,
+            "state": "investigating",
+            "reset_at": "2026-11-29T14:15:00Z"
+        },
+        "ours": {
+            "days": 1,
+            "state": "investigating",
+            "reset_at": "2026-11-30T00:00:00Z"
+        }
+    },
+    "checks": [
+        {
+            "id": "contract_drift",
+            "priority": "must",
+            "status": "never_run",
+            "ran_at": null,
+            "duration_ms": null
+        },
+        {
+            "id": "webhook_round_trip",
+            "priority": "must",
+            "status": "never_run",
+            "ran_at": null,
+            "duration_ms": null
+        },
+        {
+            "id": "signature_replay",
+            "priority": "must",
+            "status": "never_run",
+            "ran_at": null,
+            "duration_ms": null
+        },
+        {
+            "id": "token_health",
+            "priority": "must",
+            "status": "fail",
+            "ran_at": "2026-12-01T08:55:18Z",
+            "duration_ms": 3350
+        },
+        {
+            "id": "milestone_correctness",
+            "priority": "must",
+            "status": "never_run",
+            "ran_at": null,
+            "duration_ms": null
+        },
+        {
+            "id": "rate_budget",
+            "priority": "should",
+            "status": "never_run",
+            "ran_at": null,
+            "duration_ms": null
+        }
+    ],
+    "month": {
+        "label": "2026-12",
+        "incidents": 1,
+        "median_ttf_minutes": null,
+        "human_minutes": 0
+    },
+    "incidents": [
+        {
+            "id": 13,
+            "check_id": "token_health",
+            "title": "Kit refused the access token",
+            "state": "open",
+            "cause": null,
+            "opened_at": "2026-12-01T08:55:18Z",
+            "closed_at": null,
+            "ttf_minutes": null,
+            "human_minutes": null,
+            "found_while_building": false,
+            "note": "token_health failed at 2026-12-01T08:55:18Z: Kit refused the access token with HTTP 401. Evidence below. Cause not yet classified.",
+            "github_issue_url": null
+        },
+        {
+            "id": 12,
+            "check_id": "token_health",
+            "title": "Kit's token lifetime is not what its docs say",
+            "state": "closed",
+            "cause": "kit",
+            "opened_at": "2026-11-29T14:06:31Z",
+            "closed_at": "2026-11-29T14:15:00Z",
+            "ttf_minutes": 8,
+            "human_minutes": 10,
+            "found_while_building": true,
+            "note": "Kit's docs show 7200 and 172800 seconds for a token's life; the first token response said 172799.",
+            "github_issue_url": null
+        },
+        {
+            "id": 1,
+            "check_id": "token_health",
+            "title": "Kit accepted the same refresh token twice",
+            "state": "closed",
+            "cause": "kit",
+            "opened_at": "2026-11-29T14:00:00Z",
+            "closed_at": "2026-11-29T14:15:00Z",
+            "ttf_minutes": 15,
+            "human_minutes": 15,
+            "found_while_building": true,
+            "note": "Kit's docs say refresh tokens are single-use; a reused one returned 200.",
+            "github_issue_url": null
+        }
+    ]
+}

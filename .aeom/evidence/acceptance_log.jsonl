@@ -31,3 +31,5 @@
 {"ts": "2026-12-01T07:50:04+00:00", "item": "AC-001", "capability": "CAP-001", "verdict": "pass", "live": false, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-CAP-final2/eval-CAP-final2-20261201T0750Z.md"}
 {"ts": "2026-12-01T07:50:05+00:00", "item": "AC-043", "capability": "CAP-005", "verdict": "pass", "live": true, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-CAP-final2/live_freshness.txt"}
 {"ts": "2026-12-01T08:11:54+00:00", "item": "AC-023", "capability": "CAP-003", "verdict": "pass", "live": true, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-CAP-final2/ac023-prod-log.txt"}
+{"ts": "2026-12-01T08:57:55+00:00", "item": "AC-003", "capability": "CAP-001", "verdict": "pass", "live": false, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/eval-AC-003/eval-AC-003-20261201T0858Z.md"}
+{"ts": "2026-12-01T09:09:08+00:00", "item": "AC-044", "capability": "CAP-005", "verdict": "pass", "live": false, "actor": "evaluator:claude-opus-5-5", "evidence": ".aeom/evidence/AC-044/output.txt"}

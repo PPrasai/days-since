@@ -2,7 +2,7 @@
 artifact_id: "CON-days-since-001"
 artifact_type: contract
 project: "days-since"
-version: 0.1.2
+version: 0.2.1
 state: frozen
 risk_tier: high
 depends_on: ["AS-days-since-001", "DIS-days-since-001"]
@@ -429,7 +429,7 @@ Validation script: `script/contracts.py validate` (durable, not disposable: it a
 | kit.account.get | account_get.json | account_get.401.json | ACCOUNT_GET | 401 → `token_health` fails → incident; others → check `error`, shown on the board's check row |
 | kit.subscribers.list_total | subscribers_list.total_count.json | — | SUBSCRIBERS_LIST_TOTAL | any error → `ProcessDeliveryJob` retries 3×, then `milestone_correctness` reports the gap; missing `total_count` → `ShapeDrift` → drift incident |
 | kit.subscribers.list | subscribers_list.json | — | SUBSCRIBERS_LIST | empty list is valid (seen [E1]); errors → drift check `error` |
-| kit.subscribers.create | subscribers_create.json | subscribers_create.422.json | SUBSCRIBERS_CREATE | 422 → `webhook_round_trip` fails with Kit's message; 429/5xx → check `error` |
+| kit.subscribers.create | subscribers_create.json | subscribers_create.422.json | SUBSCRIBERS_CREATE | 422 → `webhook_round_trip` fails with evidence `http_status: 422` and `failure: rejected` (never Kit's message text); 429/5xx → check `error` |
 | kit.tags.list | tags_list.json | — | TAGS_LIST | errors → `TagMilestoneJob` retries; tag missing → created once via `kit.tags.create` |
 | kit.tags.create | tags_create.json | — | TAGS_CREATE | errors → job retries |
 | kit.tags.tag_subscriber | tags_tag_subscriber.json | — | TAGS_TAG_SUBSCRIBER | errors → job retries 3×; `tagged_at` stays null → `milestone_correctness` fails → incident |
@@ -448,3 +448,4 @@ Unknown enum values (`state`, `status`, `plan_type`) are shown as-is and logged,
 | 2026-11-29 | architecture | revise | ISS-CON1-01: the §1.2 reuse probe ran on every hourly check, which would rotate the token pair hourly and burn refreshes |
 | 2026-11-29 | quality | approve | none beyond ISS-CON1-01; every invariant names a check; §7 covers all 12 endpoint ids |
 | 2026-11-29 | architecture | approve (v0.1.1) | ISS-CON1-01 resolved in §1.2: the probe runs only after a real refresh |
+| 2026-12-01 | architecture + quality (combined, evaluator:claude-opus-5-5) | approve (v0.2.x, CR-days-since-001 / D-16) | none: §7 row `kit.subscribers.create` now says the 422 evidence is `http_status: 422` + `failure: rejected`, never Kit's message text; no schema, fixture or endpoint changed (contracts.py check re-run); matches `webhook_round_trip.rb` (rescue `Kit::Unprocessable`) and `error_states_spec.rb` (asserts no `message` key) |

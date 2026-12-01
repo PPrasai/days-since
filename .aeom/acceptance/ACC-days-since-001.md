@@ -2,14 +2,14 @@
 artifact_id: "ACC-days-since-001"
 artifact_type: acceptance_suite
 project: "days-since"
-version: 0.1.2
+version: 0.2.1
 state: frozen
 risk_tier: high
 depends_on: ["PO-days-since-001", "CON-days-since-001", "CON-days-since-002", "CON-days-since-003"]
 supersedes: null
 owners: ["Parikshit Prasai"]
 suite_file: acceptance.json
-suite_hash: "7cb33806fc99abb0663899b477d7f85504c1011cc8d1cf8822bacfa0311c5638"
+suite_hash: "36392e311853abfd2902817e87ed90718d3871dee8741b511574e45c95271864"
 ---
 
 # Acceptance Suite — Days Since
@@ -66,3 +66,4 @@ Kit error states covered: 401 (AC-003, through token_health), 422 (AC-044, on th
 | 2026-11-29 | quality | revise | ISS-ACC-01: the §1 summary claimed 422 coverage through AC-044, but no item exercised a Kit 422; ISS-ACC-02: AC-003 steps changed `KIT_TEST_ACCESS_TOKEN`, which `token_health` never reads (it uses the stored `KitConnection`) |
 | 2026-11-29 | product | approve | every user outcome in PO §4 CAP-001…006 has a must item written as an outcome; the 4 deferrals match PO priorities and SPEC §2 |
 | 2026-11-29 | quality | approve (v0.1.1) | ISS-ACC-01 resolved: AC-044 covers the round trip's 422 (fixture `subscribers_create.422.json`); ISS-ACC-02 resolved: AC-003 uses `kit:connect_from_env` and corrupts the stored token |
+| 2026-12-01 | product + quality (combined, evaluator:claude-opus-5-5) | approve (v0.2.x, CR-days-since-001 / D-16) | none: AC-044 `then` changed only for the 422 (HTTP status 422 + error class `rejected`, never Kit's message text), matching the owner's decision ('Regarding AC-044 I accept.'), the privacy rule, `webhook_round_trip.rb` and `error_states_spec.rb`; the user outcome (shown as fail/error, never pass or blank, one incident) is unchanged |

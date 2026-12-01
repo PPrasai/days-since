@@ -599,6 +599,144 @@
       "evidence_links": [
         ".aeom/acceptance/ACC-days-since-001.md#5-review-log"
       ]
+    },
+    {
+      "seq": 49,
+      "timestamp": "2026-12-01T09:06:50+00:00",
+      "artifact_id": "ACC-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "frozen",
+      "to_state": "change_requested",
+      "trigger": "raise_change_request",
+      "authority": "any_capability_may_raise",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [
+        ".aeom/discoveries/DIS-days-since-004.md",
+        ".aeom/changes/CR-days-since-001-D16.md"
+      ]
+    },
+    {
+      "seq": 50,
+      "timestamp": "2026-12-01T09:06:51+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.1.2",
+      "from_state": "frozen",
+      "to_state": "change_requested",
+      "trigger": "raise_change_request",
+      "authority": "any_capability_may_raise",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [
+        ".aeom/discoveries/DIS-days-since-004.md",
+        ".aeom/changes/CR-days-since-001-D16.md"
+      ]
+    },
+    {
+      "seq": 51,
+      "timestamp": "2026-12-01T09:06:58+00:00",
+      "artifact_id": "ACC-days-since-001",
+      "artifact_version": "0.2.0",
+      "from_state": "change_requested",
+      "to_state": "revise",
+      "trigger": "change_approved",
+      "authority": "named_human_owner: Parikshit Prasai",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [
+        ".aeom/changes/CR-days-since-001-D16.md"
+      ],
+      "rationale": "D-16 / CR-days-since-001: high-tier change approved by the named owner Parikshit Prasai in chat on 2026-12-01: 'Regarding AC-044 I accept.' (earlier the same day: 'yes, go with recommendation'). Keep the privacy rule; the 422 evidence carries the HTTP status 422 and the error class 'rejected', never Kit's message text. Downstream flagged: SPEC-days-since-001 (depends on CON-001; no text change needed), DIS-days-since-004 and DIS-days-since-005 (depend on these). ACC also depends on CON-001 and is re-gated with it."
+    },
+    {
+      "seq": 52,
+      "timestamp": "2026-12-01T09:06:58+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.2.0",
+      "from_state": "change_requested",
+      "to_state": "revise",
+      "trigger": "change_approved",
+      "authority": "named_human_owner: Parikshit Prasai",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [
+        ".aeom/changes/CR-days-since-001-D16.md"
+      ],
+      "rationale": "D-16 / CR-days-since-001: high-tier change approved by the named owner Parikshit Prasai in chat on 2026-12-01: 'Regarding AC-044 I accept.' (earlier the same day: 'yes, go with recommendation'). Keep the privacy rule; the 422 evidence carries the HTTP status 422 and the error class 'rejected', never Kit's message text. Downstream flagged: SPEC-days-since-001 (depends on CON-001; no text change needed), DIS-days-since-004 and DIS-days-since-005 (depend on these). ACC also depends on CON-001 and is re-gated with it."
+    },
+    {
+      "seq": 53,
+      "timestamp": "2026-12-01T09:07:33+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "harness_auto_on_guards_green",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "CR-days-since-001 edit applied (one \u00a77 cell); no open issues; lint + contracts.py check PASS"
+    },
+    {
+      "seq": 54,
+      "timestamp": "2026-12-01T09:07:33+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "harness_auto_on_guards_green",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "Combined architecture+quality review approve (Review Log 2026-12-01); lint, contracts.py check PASS; no trade-off records"
+    },
+    {
+      "seq": 55,
+      "timestamp": "2026-12-01T09:07:34+00:00",
+      "artifact_id": "CON-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "named_human_owner: Parikshit Prasai",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "Owner sign-off for CR-days-since-001 (D-16), chat 2026-12-01: 'Regarding AC-044 I accept.'"
+    },
+    {
+      "seq": 56,
+      "timestamp": "2026-12-01T09:07:40+00:00",
+      "artifact_id": "ACC-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "revise",
+      "to_state": "review",
+      "trigger": "resubmit",
+      "authority": "harness_auto_on_guards_green",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "CR-days-since-001 edit applied (AC-044 then); no open issues; validate + seal PASS"
+    },
+    {
+      "seq": 57,
+      "timestamp": "2026-12-01T09:07:40+00:00",
+      "artifact_id": "ACC-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "review",
+      "to_state": "approved",
+      "trigger": "all_reviews_approve",
+      "authority": "harness_auto_on_guards_green",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "Combined product+quality review approve (Review Log 2026-12-01); acceptance validate/seal, lint PASS; no trade-off records"
+    },
+    {
+      "seq": 58,
+      "timestamp": "2026-12-01T09:07:41+00:00",
+      "artifact_id": "ACC-days-since-001",
+      "artifact_version": "0.2.1",
+      "from_state": "approved",
+      "to_state": "frozen",
+      "trigger": "freeze",
+      "authority": "named_human_owner: Parikshit Prasai",
+      "actor": "Parikshit Prasai",
+      "evidence_links": [],
+      "rationale": "Owner sign-off for CR-days-since-001 (D-16), chat 2026-12-01: 'Regarding AC-044 I accept.'"
     }
   ]
 }

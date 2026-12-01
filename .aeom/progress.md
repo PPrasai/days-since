@@ -19,3 +19,9 @@ Slice 2 (CAP-002) built, reviewed (Opus), evaluated: AC-011 and AC-013 marked; A
 Gate full green (.aeom/evidence/gate-full-20261130T220838Z.json).
 
 Slice 3 + Part B reviewed, fixed, evaluated (24/29), book merged; uncommitted, AC-044 DIS-004 pending owner
+
+## 2026-12-01T09:06:39+00:00 — session #6 (harness)
+
+Gate full green (.aeom/evidence/gate-full-20261201T090639Z.json).
+
+pause for CR-days-since-001 (D-16); AC-003 marked PASS on dev connection

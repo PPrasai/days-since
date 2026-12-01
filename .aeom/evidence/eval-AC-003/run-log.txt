@@ -1,0 +1,14 @@
+## step1 2026-12-01T08:54:37Z kit:connect_from_env
+kit:connect_from_env: already connected (account 3026017), nothing changed
+## step2 2026-12-01T08:54:51Z revoke access token + canary:run[token_health]
+token_health             fail  3350ms incident 13
+## step4 2026-12-01T08:56:45Z classified incident 13 as kit via /admin form in Playwright context with http credentials (POST 302)
+## step6 2026-12-01T08:56:50Z kit:refresh_now (dev connection, owner option A)
+account_id=3026017
+expires_at=2026-12-03T08:57:06Z
+hours_left=48.0
+refresh_reuse_accepted=true
+account_status=200
+exit=0
+## step6b 2026-12-01T08:57:08Z canary:run[token_health]
+token_health             pass  3013ms
