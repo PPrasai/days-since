@@ -1,0 +1,8 @@
+Run options:
+  include {property: true}
+  exclude {live: true}
+..
+
+Finished in 19.75 seconds (files took 25.3 seconds to load)
+2 examples, 0 failures
+

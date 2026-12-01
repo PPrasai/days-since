@@ -1,0 +1,56 @@
+Run options: exclude {live: true}
+
+TagMilestoneJob
+  does not defer its enqueue to after a transaction commit, like the other jobs
+  tagging
+    J1 uses the tag that is already listed (no create) and stores tagged_at from Kit's answer
+    J2 creates the tag once, with the manifest name, when the real list holds only days-since-canary, then tags
+    matches the tag name without regard to case or outer spaces, and uses the lowest id when two match
+    J3 carries on when the create answers 422 but a second list now has the tag (a parallel job made it)
+    J3 raises Unprocessable and tags nobody when the create answers 422 and the tag is still absent
+    J4 raises TagListIncomplete and creates nothing when the first page says there is a next page and lacks the tag
+    stores the current time, and logs only a class name, when Kit's tagged_at is not an ISO 8601 time
+  idempotence
+    J5 makes no Kit call for a row that is already tagged, and returns quietly for a row that is gone
+  retries on a rate limit or an outage (J6)
+    AC-032 (429/503): after 429 with no Retry-After header on every try it sends 4 requests, waits 60, 60, 60 s, raises Kit::RateLimited and leaves tagged_at nil
+    AC-032 (429/503): after 429 with Retry-After 30 on every try it sends 4 requests, waits 30, 30, 30 s, raises Kit::RateLimited and leaves tagged_at nil
+    AC-032 (429/503): after 503 on every try it sends 4 requests, waits 5, 10, 20 s, raises Kit::Unavailable and leaves tagged_at nil
+    AC-032 (429/503): after a timeout on every try it sends 4 requests, waits 5, 10, 20 s, raises Kit::Unavailable and leaves tagged_at nil
+    recovers when the second try works: tagged_at is stored and no more retries are queued
+  errors that waiting cannot fix (J7)
+    tries exactly once, queues no retry and raises, for Unauthorized, ConnectionLost, NotConnected and ShapeDrift
+    J8 keeps the token and Kit's text out of the whole log, whichever way a run ends
+  one tag creation across a burst (I2)
+    runs one at a time, under one shared key, so a parallel create cannot happen
+    asks Kit to create the tag at most once across the three jobs of a burst
+
+Canary::Checks::MilestoneCorrectness
+  a clean state
+    M1 passes with no milestones and a total at or below the baseline, and keeps only whole numbers in the evidence
+  rule 1: tagged_at empty for more than 10 minutes
+    M2 fails an untagged row older than 10 minutes, naming its threshold and the age in whole minutes
+    M2 passes an untagged row that is exactly 10 minutes old, and a tagged row of any age, and ignores another connection's rows
+    M2 lists several overdue thresholds in ascending order, with no subscriber id in the evidence
+    M2 stays a fail, not an error, when rule 1 failed and the Kit call then answers 503
+  rule 2: a threshold passed with no row
+    M3 fails with missing [100] for baseline 98, total 100 and no row, and passes once the row is there
+    M3 passes when the baseline equals the total (nothing was passed since connecting)
+    M3 names every missing threshold in ascending order: baseline 0, total 1500, only 100 recorded gives [1000, 1337]
+    reports both rules in one fail when a row is overdue and another threshold has no row
+  errors: the check could not judge (M4)
+    gives error, never pass, for 429 without Retry-After, after exactly one request, with only a status, a class and a reason in the evidence
+    gives error, never pass, for 429 with Retry-After, after exactly one request, with only a status, a class and a reason in the evidence
+    gives error, never pass, for 503, after exactly one request, with only a status, a class and a reason in the evidence
+    gives error, never pass, for a timeout, after exactly one request, with only a status, a class and a reason in the evidence
+    gives error, never pass, for a 401 (token_health owns the auth signal), after exactly one request, with only a status, a class and a reason in the evidence
+    gives error, never pass, for a body that drifted, after exactly one request, with only a status, a class and a reason in the evidence
+    gives error with reason not_connected when there is no connection, and sends nothing
+    gives error with reason connection_lost, and sends nothing, when the connection is lost
+  through RunCheckJob (M5, AC-032)
+    fails twice with one open incident that names threshold 100 in its title and note, then closes it with cause pending after the tag lands
+    names the threshold in the title and note of a missing row, too (Milestone 100 has no record)
+
+Finished in 3.57 seconds (files took 25.04 seconds to load)
+37 examples, 0 failures
+

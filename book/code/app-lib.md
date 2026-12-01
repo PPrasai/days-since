@@ -130,7 +130,7 @@ end
 The constructor takes the schema name and the paths as required keywords, and an optional detail and status.
 
 ### src/app/lib/kit/client.rb
-<!-- sha: 0f144986c5f9 -->
+<!-- sha: f5c4b43340f1 -->
 
 The only place the app talks to Kit (CON-001). It returns a Hash that has passed the runtime schema, or raises one typed `Kit::Error`. It does not retry: jobs own retries. Slice 0 built `account`. Slice 4 added the five calls the canary checks need, and the review fixes added the timeout kind. See [Faraday](../02-rails.md).
 
@@ -241,10 +241,39 @@ It reads the number out of the checked body with `dig`, which returns `nil` inst
 It sends the email and first name and checks the answer against its own schema.
 
 ```ruby
+    # POST /v4/tags (endpoint id kit.tags.create). Kit answers 201 with the new tag. Whether it answers 200 or 422 for a
+    # name that already exists is not captured, so callers accept any 2xx and handle 422 (Milestones::Tagger).
+    def create_tag(name:)
+      post("/v4/tags", { name: name }, ResponseShapes::TAGS_CREATE)
+    end
+```
+
+`create_tag` is new in Slice 3. It posts `{ name: name }` to `/v4/tags` and checks the answer against the `TAGS_CREATE` shape. `name:` is a required keyword argument. The comment records what we do not know: the capture does not show what Kit answers for a name that already exists, so the caller takes any 2xx as success and treats a 422 as "maybe a parallel job made it".
+
+```ruby
+    # POST /v4/tags/{tag_id}/subscribers/{subscriber_id} (endpoint id kit.tags.tag_subscriber), empty JSON body. Both ids
+    # become integers before they enter the path, so a value like "1/../x" is refused here and nothing is sent.
+    def tag_subscriber(tag_id:, subscriber_id:)
+      post("/v4/tags/#{path_id(tag_id)}/subscribers/#{path_id(subscriber_id)}", {}, ResponseShapes::TAGS_TAG_SUBSCRIBER)
+    end
+```
+
+`tag_subscriber` puts one subscriber in one tag. The two ids go into the URL path, so each one passes through `path_id` first (below), which makes it a whole number. `"/v4/tags/#{...}"` is string interpolation: Ruby puts the value of the expression where `#{}` is. The body is an empty hash `{}`, because Kit takes everything from the path.
+```ruby
     private
 ```
 
 `private` hides everything below from other classes.
+
+```ruby
+    # Integer(text, 10) accepts digits only (no 0x, no spaces inside). It raises ArgumentError for anything else, and
+    # to_s turns nil and floats into text that fails the same way. The result is an Integer, so it cannot carry a slash.
+    def path_id(value)
+      Integer(value.to_s, 10)
+    end
+```
+
+`path_id` guards the URL. `Integer(text, 10)` is Ruby's strict converter: it takes digits in base 10 and raises `ArgumentError` for anything else, such as `"1/../x"`, `"0x1f"` or `"1 2"`. `value.to_s` first turns any value into text, so `nil` becomes `""` and a float becomes `"1.5"`, and both fail the same strict way. Because the result is an `Integer`, it cannot hold a slash, so a bad id can never change which URL is called. It sits under `private`, so only this class uses it.
 
 ```ruby
     def get(path, shape, params: {})
@@ -265,7 +294,7 @@ end
 `post` does the same for a POST with a body.
 
 ### src/app/lib/kit/response_shapes.rb
-<!-- sha: cb15ab5def96 -->
+<!-- sha: 270195a87365 -->
 
 The runtime schema check. The JSON Schemas are the files in `config/contracts/`, which are byte copies of the contracts and are guarded by `script/contracts.py check`. This file loads them and gives one method, `check!`, that either returns the body or raises `ShapeDrift`. The rule is "parse, never cast". See [the contracts](../04-our-app.md#the-contracts-and-their-schemas).
 
@@ -305,17 +334,19 @@ The runtime check for every Kit body. One constant per schema in `config/contrac
     OAUTH_REFRESH = schema_from("oauth_refresh")
     OAUTH_ERROR = schema_from("oauth_error")
     TAGS_LIST = schema_from("tags_list")
+    TAGS_CREATE = schema_from("tags_create")
+    TAGS_TAG_SUBSCRIBER = schema_from("tags_tag_subscriber")
     WEBHOOK_ENDPOINTS_LIST = schema_from("webhook_endpoints_list")
 
     NAMES = {
       ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS", SUBSCRIBERS_LIST => "SUBSCRIBERS_LIST",
       SUBSCRIBERS_LIST_TOTAL => "SUBSCRIBERS_LIST_TOTAL", SUBSCRIBERS_CREATE => "SUBSCRIBERS_CREATE",
-      TAGS_LIST => "TAGS_LIST", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
+      TAGS_LIST => "TAGS_LIST", TAGS_CREATE => "TAGS_CREATE", TAGS_TAG_SUBSCRIBER => "TAGS_TAG_SUBSCRIBER", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
       OAUTH_TOKEN => "OAUTH_TOKEN", OAUTH_REFRESH => "OAUTH_REFRESH", OAUTH_ERROR => "OAUTH_ERROR"
     }.freeze
 ```
 
-Loads one schema file by name.
+Loads one schema file by name. Slice 3 adds two lines to the list: `TAGS_CREATE` (the answer to creating a tag) and `TAGS_TAG_SUBSCRIBER` (the answer to tagging a subscriber), each read from the file of the same name in `config/contracts/`, and two matching entries in `NAMES`. `NAMES` maps a schema object back to its label, which is how a `ShapeDrift` error says which shape drifted without printing any body.
 
 ```ruby
     # Returns the body when it matches; raises Kit::ShapeDrift (with the JSON paths that failed) when not.

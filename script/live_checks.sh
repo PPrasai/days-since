@@ -5,6 +5,7 @@
 #   bash script/live_checks.sh freshness    # every must-priority check ran within 26 h (reads $base/incidents.json)
 #   bash script/live_checks.sh round_trip   # webhook_round_trip passed within 26 h (reads $base/incidents.json)
 #   LIVE_REFRESH_OK=1 bash script/live_checks.sh refresh      # AC-014: one REAL refresh of the dev Kit token, then GET /v4/account (spends the token: owner only)
+#   LIVE_MILESTONE_OK=1 bash script/live_checks.sh milestone # AC-033: tags the real Canary subscriber in Kit once (owner only)
 #   bash script/live_checks.sh              # runs all of them; ends non-zero while any is "not built yet"
 # Subcommands whose slice has not landed print "not built yet" and exit 1, so a green run means every check is real.
 set -uo pipefail
@@ -135,7 +136,21 @@ refresh() {
   fi
   echo "refresh: OK ($(grep -E '^(hours_left|account_status|refresh_reuse_accepted)=' <<<"$out" | paste -sd' '))"
 }
-milestone()  { not_built milestone; }
+milestone() {
+  local root out
+  # Same rule as refresh: a bare run refuses, sends nothing and never reaches ./rd.
+  if [ "${LIVE_MILESTONE_OK:-}" != "1" ]; then
+    echo "milestone: needs the owner's go: it tags a real subscriber in Kit. Run LIVE_MILESTONE_OK=1 bash script/live_checks.sh milestone" >&2
+    return 1
+  fi
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  echo "milestone: running kit:milestone_probe (this tags the real Canary subscriber)"
+  out=$(cd "$root" && LIVE_MILESTONE_OK=1 bash rd bin/rails kit:milestone_probe) || { echo "milestone: kit:milestone_probe failed" >&2; echo "$out" | grep -v -i 'token' >&2; return 1; }
+  for key in total_count subscriber_id tag_id tagged_at; do
+    grep -q "^$key=." <<<"$out" || { echo "milestone: the output has no $key" >&2; return 1; }
+  done
+  echo "milestone: OK ($(grep -E '^(total_count|tag_id|tagged_at)=' <<<"$out" | paste -sd' '))"
+}
 
 all="site refresh round_trip milestone freshness"
 names="${1:-$all}"

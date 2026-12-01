@@ -2,7 +2,8 @@ require "rails_helper"
 
 # AC-044 (QA-06, CON-days-since-003 section 1.1, sprint review resolution 6): when Kit answers 429, 5xx or does not
 # answer, a check records an error, never a pass and never nothing. Part A covers contract_drift and
-# webhook_round_trip. token_health is Part B and is not exercised here.
+# webhook_round_trip. Part B adds the token_health cells (T5 and T9 of the CAP-004 sprint): the cells themselves are in
+# spec/canary/checks/token_health_spec.rb, and the board example is here.
 # Each failure cell is asserted twice: the data (one CheckRun per run, status error) and, in the "on the public board"
 # group at the end, that the page and /incidents.json show error.
 RSpec.describe "Error states of the canary checks" do
@@ -62,6 +63,26 @@ RSpec.describe "Error states of the canary checks" do
     end
   end
 
+  # Part B (review I1): AC-044 runs this file, so the token_health cells for 429 both ways, 503 and timeout live here.
+  # The connection has 30 hours left, so the only Kit call is GET /v4/account.
+  describe "token_health" do
+    before { milestone_connection(baseline: 98) }
+
+    failures.each do |name, (response, http_status, reason)|
+      it "records #{name} on GET /v4/account as an error, with a CheckRun and one incident" do
+        stub = stub_request(:get, KitOauthHelpers::ACCOUNT_URL)
+        response == :timeout ? stub.to_raise(Faraday::TimeoutError) : stub.to_return(status: response[:status], body: "", headers: response[:headers] || {})
+
+        check_run = run("token_health")
+
+        expect(check_run.status).to eq("error")
+        expect(check_run.evidence).to include("reason" => reason, "http_status" => http_status, "step" => "account")
+        expect(CheckRun.where(check_id: "token_health").count).to eq(1)
+        expect(Incident.open_now.where(check_id: "token_health").count).to eq(1)
+      end
+    end
+  end
+
   describe "webhook_round_trip" do
     failures.each do |name, (response, http_status, reason)|
       it "records #{name} on the endpoint list as an error" do
@@ -111,7 +132,7 @@ RSpec.describe "Error states of the canary checks" do
   end
 
   # AC-044's last clause: the board shows error, never pass and never blank. The cells are the same Kit failures as
-  # above, run for real through RunCheckJob. The token_health cells are Part B and are not here.
+  # above, run for real through RunCheckJob. token_health has its own example at the end of this group.
   describe "on the public board", type: :request do
     failures.each do |name, (kit_answer, _http_status, _reason)|
       it "shows error for contract_drift and for webhook_round_trip after #{name}, on the page and in the JSON, and not run yet for the rest" do
@@ -133,6 +154,23 @@ RSpec.describe "Error states of the canary checks" do
         expect(words.values).not_to include("pass")
         expect(words.values).not_to include("")
       end
+    end
+
+    # T9 (Part B): the same rule for token_health. Its data cells (429 both ways, 503, timeout, drift) are in
+    # token_health_spec.rb; here the last run is read back through the page and the JSON.
+    it "shows error for token_health after a 429 on GET /v4/account, on the page and in the JSON" do
+      milestone_connection(baseline: 98)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 429, body: "")
+
+      run("token_health")
+      get "/"
+      words = board_page.css("li.check").to_h { |li| [ li["data-check-id"], li.at_css(".check-status").text.strip ] }
+      get "/incidents.json"
+      statuses = board_json.fetch("checks").to_h { |c| [ c["id"], c["status"] ] }
+
+      expect(CheckRun.where(check_id: "token_health").sole.status).to eq("error")
+      expect(words.fetch("token_health")).to eq("error")
+      expect(statuses.fetch("token_health")).to eq("error")
     end
   end
 
@@ -158,10 +196,11 @@ RSpec.describe "Error states of the canary checks" do
       expect(text).not_to include(CanaryHelpers::TOKEN, "internal detail", "owner@example.org", "Authorization", "Bearer")
     end
 
-    it "records an unbuilt check (Part B) as an error, so a never-built check never looks like a pass" do
+    it "records token_health with no Kit connection as an error, not a pass, with the reason not_connected" do
       check_run = run("token_health")
 
       expect(check_run.status).to eq("error")
+      expect(check_run.evidence).to include("reason" => "not_connected")
     end
   end
 end

@@ -47,13 +47,13 @@ RSpec.describe "The Kit connection on /admin and on the board", type: :request d
   end
 
   describe "Canary::KitAccess (sprint amendment 23)" do
-    it "answers nil with no connection, and exactly four facts, no token, with one" do
+    it "answers nil with no connection, and exactly five facts (the four of the board plus the connection id), no token, with one" do
       expect(Canary::KitAccess.connection_state).to be_nil
 
       make_connection(access_token: "ACCESSTOKENSECRET1234", refresh_reuse_accepted: false)
 
       state = Canary::KitAccess.connection_state
-      expect(state.keys).to eq(%i[status expires_at refresh_reuse_accepted baseline_total])
+      expect(state.keys).to eq(%i[status expires_at refresh_reuse_accepted baseline_total id])
       expect(state.values.map(&:to_s).join).not_to include("ACCESSTOKEN")
       expect(state).to include(status: "active", refresh_reuse_accepted: false, baseline_total: 2)
     end

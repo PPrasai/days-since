@@ -3,7 +3,7 @@
 Our rake tasks.
 
 ### src/lib/tasks/kit.rake
-<!-- sha: d7cc505e8c65 -->
+<!-- sha: 40fc848064de -->
 
 Our rake task, run as `bin/rails kit:ping`. It makes one real call to Kit and prints the result. It exists so we can see, at any time, that the client works against the real API, and to prove Slice 0's "one real external call". See [rake tasks](../02-rails.md#rake-tasks).
 
@@ -55,7 +55,7 @@ namespace :kit do
   end
 ```
 
-The `kit` tasks. `ping` makes one real GET with a token from the environment; `refresh_now` and `connect_from_env` below are Slice 2.
+`kit:refresh_now` spends the real refresh token once and then proves the new access token works. `task refresh_now: :environment` loads the Rails app first, so the models and `Kit::TokenManager` exist. The `begin` ... `rescue` pair wraps all the Kit work. `Kit::TokenManager.refresh!` swaps the stored refresh token for a new pair and returns the updated `KitConnection`. Then a client is built with the new access token and `client.account` makes one GET to check it. The five `puts` lines print `key=value` pairs: the account id, the expiry as an ISO 8601 time in UTC, the hours left rounded to one decimal, the reuse flag (`nil` prints as the word `nil`, because that means "not tested yet") and the HTTP status of the account call. No token is ever printed. `rescue Kit::NotConnected` is the case where no connection row exists, and it says which two ways make one. `rescue Kit::Error => e` prints the error class, with the status in parentheses when there is one, and `exit 1` marks the task as failed for any script that runs it. `#{" (HTTP #{e.status})" if e.status}` is a string inside a string: it adds the status text only when a status exists.
 
 ```ruby
   desc "Development only: build the Kit connection from KIT_TEST_ACCESS_TOKEN and KIT_TEST_REFRESH_TOKEN (spends the refresh token once)"
@@ -85,6 +85,53 @@ end
 ```
 
 `connect_from_env` runs in development only. It names any blank `KIT_TEST_*` variable, then calls `connect_from_env!`; a second run with a row present sends nothing. A dead refresh token prints a hint to connect through `/auth/kit`.
+
+```ruby
+namespace :kit do
+  desc "Owner only (LIVE_MILESTONE_OK=1): tag the first active Canary subscriber with the milestone tag in the real Kit. Prints key=value lines, never a token"
+  task milestone_probe: :environment do
+    unless ENV["LIVE_MILESTONE_OK"] == "1"
+      puts "kit:milestone_probe needs the owner's go: it tags a real subscriber. Run it with LIVE_MILESTONE_OK=1 (nothing was sent)"
+      exit 1
+    end
+```
+
+A third `namespace :kit` block (Ruby lets a namespace be opened again and adds to it). `kit:milestone_probe` is the live proof for AC-033, a check against the real Kit that only the owner runs. The first lines are a gate: unless the environment variable `LIVE_MILESTONE_OK` is exactly `"1"`, it prints why and calls `exit 1`, before any client exists, so nothing can reach Kit by accident. `ENV[...]` reads an environment variable.
+
+```ruby
+
+    begin
+      client = Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
+      puts "total_count=#{client.subscriber_total}"
+      canary = client.subscribers["subscribers"].find { |s| s["first_name"] == "Canary" && s["state"] == "active" }
+      unless canary
+        puts "no canary subscriber on the first page of subscribers"
+        exit 1
+      end
+```
+
+It builds the client from the stored login and prints the subscriber total as `total_count=N`. Then it looks only at the first page of subscribers for the first one whose first name is `Canary` and whose state is `active`: `find` returns the first element for which the block is true, or `nil`. The probe will never tag a real reader, so when there is no such subscriber it says so and exits with failure. `puts` prints a line to the terminal.
+
+```ruby
+
+      tagged = Milestones::Tagger.call(client: client, subscriber_id: canary["id"])
+      puts "subscriber_id=#{canary['id']}"
+      puts "tag_id=#{tagged.tag_id}"
+      puts "tagged_at=#{tagged.tagged_at.utc.iso8601}"
+```
+
+It runs the same `Milestones::Tagger` that the real job uses, so the probe proves the real code path. It then prints three more `key=value` lines: the subscriber id, the tag id and the time Kit said the tag was applied, in UTC ISO 8601. `script/live_checks.sh milestone` reads these lines. Never a token is printed.
+
+```ruby
+    rescue Kit::Error, Milestones::Tagger::TagListIncomplete => e
+      puts "kit:milestone_probe: #{e.class}"
+      exit 1
+    end
+  end
+end
+```
+
+If Kit fails, the probe prints only the error class (never Kit's wording, which could hold a name) and exits with 1. `rescue A, B => e` catches either class. The `end`s close the `begin`, the task and the namespace.
 
 ### src/lib/tasks/canary.rake
 <!-- sha: c094e0f8e224 -->

@@ -12,7 +12,7 @@ module Canary
     class Base
       Result = Data.define(:status, :evidence)
 
-      # Raised by a check whose slice has not been built yet (token_health and milestone_correctness, Part B).
+      # Raised by Base#perform itself: a check class that forgot to define perform is recorded as an error, never a pass.
       class NotBuilt < StandardError; end
 
       # The longest one Kit call can take: open timeout plus read timeout. A check stops starting Kit calls
@@ -37,7 +37,7 @@ module Canary
       end
 
       def perform
-        raise NotBuilt, "#{self.class.name} is built in Slice 4 Part B"
+        raise NotBuilt, "#{self.class.name} does not define perform"
       end
 
       private
@@ -78,6 +78,7 @@ module Canary
         elsif error.is_a?(Kit::ShapeDrift) then "shape_drift"
         elsif error.is_a?(Kit::Unauthorized) then "unauthorized"
         elsif error.is_a?(Kit::NotConnected) then "not_connected"
+        elsif error.is_a?(Kit::ConnectionLost) then "connection_lost"
         else "unexpected_status"
         end
         evidence = { "http_status" => error.status, "error_class" => error.class.name, "reason" => reason }

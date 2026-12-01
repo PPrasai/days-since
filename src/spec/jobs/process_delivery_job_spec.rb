@@ -94,8 +94,59 @@ RSpec.describe ProcessDeliveryJob, type: :request do
       expect { described_class.perform_now(ids) }.not_to(change { calls.size })
     end
 
-    it "does not retry by itself (no retry_on)" do
-      expect(described_class.rescue_handlers).to be_empty
+    # CON-001 section 7 (frozen) says this job retries when Kit does not answer. Only the two errors that waiting can
+    # heal are retried (rate limit, outage); every other error stays visible in the failed table.
+    it "retries Kit rate limit and outage errors only, nothing else (KitRetry)" do
+      expect(described_class.rescue_handlers.map(&:first)).to contain_exactly("Kit::RateLimited", "Kit::Unavailable")
+    end
+
+    it "queues a retry, and leaves the event unprocessed, when the Detector raises Kit::RateLimited or Kit::Unavailable" do
+      [ Kit::RateLimited.new("slow down", retry_after: 30), Kit::Unavailable.new("Kit answered 503", status: 503) ].each do |error|
+        event = make_event
+        allow(Milestones::Detector).to receive(:call).and_raise(error)
+
+        expect { described_class.perform_now([ event.kit_event_id ]) }.not_to raise_error
+
+        expect(event.reload.processed_at).to be_nil
+        expect(described_class).to have_been_enqueued.with([ event.kit_event_id ])
+        clear_enqueued_jobs
+      end
+    end
+
+    it "does not retry any other error: it raises, so the job lands in the failed table" do
+      event = make_event
+      allow(Milestones::Detector).to receive(:call).and_raise(Kit::Unauthorized.new("no", status: 401))
+
+      expect { described_class.perform_now([ event.kit_event_id ]) }.to raise_error(Kit::Unauthorized)
+      expect(described_class).not_to have_been_enqueued
+    end
+
+    # Review M2: Kit's 401 text can hold a name or an email, and Active Job writes the error message to the log.
+    it "keeps Kit's error text out of the log and out of the raised error, as TagMilestoneJob does" do
+      event = make_event
+      allow(Milestones::Detector).to receive(:call).and_raise(Kit::Unauthorized.new("Kit-said-LEAKWORD owner@example.org", status: 401))
+
+      log = captured_log do
+        expect { described_class.perform_now([ event.kit_event_id ]) }.to raise_error(Kit::Unauthorized) { |error| expect(error.message).not_to include("LEAKWORD") }
+      end
+
+      expect(log).not_to include("LEAKWORD", "owner@example.org")
+    end
+
+    it "runs only the rows that are still unprocessed when a retry comes (the first event is not handled twice)" do
+      first = make_event
+      second = make_event
+      attempts = 0
+      allow(Milestones::Detector).to receive(:call) do |event|
+        calls << [ :detector, event.kit_event_id ]
+        raise Kit::Unavailable.new("Kit answered 503", status: 503) if event == second && (attempts += 1) == 1
+      end
+
+      described_class.perform_now([ first.kit_event_id, second.kit_event_id ]) # first done, second raised and queued a retry
+      described_class.perform_now([ first.kit_event_id, second.kit_event_id ]) # the retry
+
+      expect(calls.select { |kind, _| kind == :detector }.map(&:last)).to eq([ first.kit_event_id, second.kit_event_id, second.kit_event_id ])
+      expect([ first, second ].map { |e| e.reload.processed_at }).to all(be_present)
     end
   end
 

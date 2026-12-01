@@ -1,0 +1,7 @@
+2026-11-30T17:45:21Z
+GET / -> 200 | 'Kit not connected':0 'connection lost':0 'expired':0 bogus-echo:0 token-words:0
+GET /admin -> 401 | 'Kit not connected':0 'connection lost':0 'expired':0 bogus-echo:0 token-words:0
+GET /auth/kit -> 401 | 'Kit not connected':0 'connection lost':0 'expired':0 bogus-echo:0 token-words:0
+GET /auth/kit/callback?state=bogus&code=bogus -> 422 | 'Kit not connected':0 'connection lost':0 'expired':1 bogus-echo:0 token-words:0
+GET /auth/kit/callback -> 422 | 'Kit not connected':0 'connection lost':0 'expired':1 bogus-echo:0 token-words:0
+GET /incidents.json -> 200 | 'Kit not connected':0 'connection lost':0 'expired':0 bogus-echo:0 token-words:0

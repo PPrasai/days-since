@@ -13,3 +13,9 @@ Slices 0,1,4A,5 built+evaluated, gate green, 15/29 must pass. Slices 1,4A,5 stag
 Gate full green (.aeom/evidence/gate-full-20261130T165316Z.json).
 
 Slice 2 (CAP-002) built, reviewed (Opus), evaluated: AC-011 and AC-013 marked; AC-012 waits for Part B; AC-010/AC-014 live, owner (D-2). Staged, not committed.
+
+## 2026-11-30T22:08:38+00:00 — session #4 (harness)
+
+Gate full green (.aeom/evidence/gate-full-20261130T220838Z.json).
+
+Slice 3 + Part B reviewed, fixed, evaluated (24/29), book merged; uncommitted, AC-044 DIS-004 pending owner

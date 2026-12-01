@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_100000) do
   create_table "check_runs", force: :cascade do |t|
     t.string "check_id", null: false
     t.string "status", null: false
@@ -39,6 +39,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_100100) do
     t.datetime "updated_at", null: false
     t.index ["check_id"], name: "index_incidents_one_open_per_check", unique: true, where: "closed_at IS NULL"
     t.index ["opened_at"], name: "index_incidents_on_opened_at"
+  end
+
+  create_table "milestones", force: :cascade do |t|
+    t.bigint "kit_connection_id", null: false
+    t.integer "threshold", null: false
+    t.bigint "kit_subscriber_id", null: false
+    t.datetime "tagged_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["kit_connection_id", "threshold"], name: "index_milestones_on_kit_connection_id_and_threshold", unique: true
   end
 
   create_table "webhook_events", force: :cascade do |t|

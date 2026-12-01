@@ -27,6 +27,151 @@ Finds every `*_controller.js` file in this folder and registers it with Stimulus
 
 The parent of every background job we write. It is empty, apart from comments about retrying jobs. `ProcessDeliveryJob` (Slice 1) is the first real one.
 
+### src/app/jobs/concerns/kit_retry.rb
+<!-- sha: 30463e563e6a -->
+
+The retry rule for any job that calls Kit. It is a Rails concern (a module a class can `include` to pick up shared behaviour), so `ProcessDeliveryJob` and `TagMilestoneJob` share one rule instead of two copies.
+
+```ruby
+# The retry rule for a job that calls Kit (SPEC section 5.3, CON-days-since-001 section 7). When Kit answers 429 or is
+# not answering (5xx, timeout), the job runs again later: the first try plus three retries, four tries in all. The wait
+# doubles from 5 seconds (5, 10, 20) and is never shorter than the Retry-After Kit sent, so a 429 without the header
+# waits the client default of 60 seconds. After the fourth try the error is raised, so the job lands in Solid Queue's
+# failed table where /admin can see it. Every other Kit error is not retried, because waiting cannot fix it.
+#
+# The same module also withholds Kit's error text. Kit's 401 or 422 text can hold a name or an email, and Active Job writes
+# the error message to the log while Solid Queue stores it in the failed table. So any Kit::Error that leaves perform is
+# raised again with a fixed message. exception(msg) copies the error, so its class, status and retry_after stay.
+#
+# This is not retry_on with a lambda, because Active Job hands such a lambda only the try number, not the error, so it
+# could not read Retry-After, and retry_on adds random jitter that a spec cannot pin.
+```
+
+A comment block. It gives the rule in numbers: four tries in all (the first run plus three retries), waits of 5, 10 and 20 seconds, and never shorter than the `Retry-After` Kit sent. It also says why this is not Rails' ready-made `retry_on`: that macro hands a wait lambda only the try number, so the lambda could not read `Retry-After` from the error, and `retry_on` adds random jitter, which a spec cannot pin to exact seconds. The middle paragraph is the second job of this file: both jobs hide what Kit wrote, so the hiding lives here once.
+
+```ruby
+module KitRetry
+  extend ActiveSupport::Concern
+```
+
+`module KitRetry` is a plain Ruby module. `extend ActiveSupport::Concern` turns it into a concern: a concern lets the module run a block (the `included do` further down) in the context of the class that includes it, which a bare module cannot do cleanly. Read about it in the Rails guides under "ActiveSupport::Concern".
+
+```ruby
+  MAX_TRIES = 4
+  FIRST_WAIT_S = 5
+```
+
+Two constants. `MAX_TRIES = 4` and `FIRST_WAIT_S = 5` are written in capitals, which is how Ruby spells a constant. Putting the numbers here gives them one home, so the spec and the code cannot drift apart.
+
+```ruby
+  # tries is how many times the job has run so far, this run included. Seconds, never below the error's retry_after.
+  def self.wait_for(tries, error)
+    [ FIRST_WAIT_S * 2**(tries - 1), error.respond_to?(:retry_after) ? error.retry_after : 0 ].max
+  end
+```
+
+`def self.wait_for` is a method on the module itself, called as `KitRetry.wait_for(...)`. `tries` is how many times the job has run. `FIRST_WAIT_S * 2**(tries - 1)` is 5 on the first try, 10 on the second and 20 on the third (`**` is the power operator). The `[a, b].max` picks the larger of that and the error's `retry_after`. `error.respond_to?(:retry_after)` is a safety check: only `Kit::RateLimited` has that method, and a 503 does not, so for it the second number is 0. With no header a 429 carries the client default of 60, so it waits 60 seconds each time. The result is plain seconds, which `retry_job` takes.
+
+```ruby
+  included do
+    around_perform do |_job, block|
+      block.call
+    rescue Kit::Error => e
+      raise e.exception("#{e.class.name}, Kit's text withheld")
+    end
+
+    rescue_from(Kit::RateLimited, Kit::Unavailable) do |error|
+      raise error if executions >= MAX_TRIES
+
+      retry_job(wait: KitRetry.wait_for(executions, error), error: error)
+    end
+  end
+```
+
+`included do ... end` runs when a class does `include KitRetry`, as if its body were typed inside that class.
+
+`around_perform` is an Active Job callback that wraps the job's `perform`. The block gets the job (`_job`, not used, the underscore says so) and `block`, which stands for the real `perform`. `block.call` runs it. A `rescue` can sit directly inside a `do ... end` block in Ruby, so no `begin` is needed. If `perform` raises a `Kit::Error`, the error is raised again with a fixed message: the class name and the words "Kit's text withheld". `e.exception("...")` is a built-in Ruby method that returns a copy of the same exception with a new message, so the class, the `status` and the `retry_after` stay. That matters, because the retry rule below still has to see a `Kit::RateLimited` as a `Kit::RateLimited`. Kit's own text can hold a name or an email, so it never reaches the log or the failed table. `ProcessDeliveryJob` needs this too: the detector it calls reads Kit and can meet a 401.
+
+`rescue_from(Kit::RateLimited, Kit::Unavailable) do |error| ... end` is an Active Job feature: when `perform` raises one of those two error classes, the block runs with the error instead of the error escaping. `executions` is Active Job's count of how many times this job has started, including the current run. `raise error if executions >= MAX_TRIES` gives up on the fourth try by raising the original error, which sends the job to Solid Queue's failed table where /admin shows it. Otherwise `retry_job(wait:, error:)` puts the same job back on the queue to run again after the wait. Any other Kit error has no handler here, so it is raised at once and never retried.
+
+```ruby
+end
+```
+
+The `end` closes the module.
+
+### src/app/jobs/tag_milestone_job.rb
+<!-- sha: f665bba49f11 -->
+
+The background job that tags one subscriber in Kit after a milestone row has been recorded. `Milestones::Detector` writes the row and queues this job with the row's id. This job does the slow part, the calls to Kit.
+
+```ruby
+# Tags the subscriber who reached a milestone (SPEC section 5.3, AS section 3). Milestones::Detector inserts the row and
+# queues this job with the row's id; this job makes the Kit calls and stores tagged_at. To run it again by hand for a
+# stuck row: bin/rails runner "TagMilestoneJob.perform_later(MILESTONE_ID)" with the real id. A row that is already
+# tagged, or gone, is skipped without a Kit call, so a second run is harmless. Rate limits and outages are retried
+# (KitRetry); anything else raises at once and shows in the failed table.
+# KitRetry also swaps Kit's error text for a fixed message before it reaches the log.
+```
+
+A comment block. The last line points to `KitRetry` for the hidden error text. It also says how to run a stuck milestone again by hand with `bin/rails runner`, using the row's real id. Running it twice is safe because a tagged row is skipped.
+
+```ruby
+class TagMilestoneJob < ApplicationJob
+  include KitRetry
+```
+
+`class TagMilestoneJob < ApplicationJob` makes a job class. `include KitRetry` pulls in the shared retry rule from `app/jobs/concerns/kit_retry.rb`, so a 429 or an outage is retried and nothing else is, and Kit's error text is hidden.
+
+```ruby
+  # A burst queues up to three of these jobs and Solid Queue runs three worker threads. Run side by side, each could list
+  # no tag and create it, and Kit's answer for a duplicate name is not captured. So they run one at a time. The key is the
+  # same for every row, because the tag is one per account. A blocked job waits until the running one has finished, and then
+  # finds the tag already made.
+  limits_concurrency to: 1, key: ->(_milestone_id) { "kit_milestone_tag" }
+```
+
+`limits_concurrency` is a Solid Queue setting on a job class. `to: 1` lets only one job of this kind run at a time. `key:` says which jobs count as the same kind. Here it is a lambda (`->(_milestone_id) { ... }`, a small unnamed function) that takes the job's argument and ignores it, then always answers the same text, `"kit_milestone_tag"`. So every `TagMilestoneJob` shares one key, whatever row it has, and the three jobs of a burst run in a row. The reason is the tag in Kit: with two jobs side by side, both could see no tag and both create one. After the first has made it, the next one lists the tags and finds it. The test adapter does not enforce this, so a spec reads the two settings, and a second spec runs three jobs in a row and checks that Kit is asked to create the tag once.
+
+```ruby
+  # The Detector queues this job right after its insert has committed. Never defer the enqueue to a later commit.
+  self.enqueue_after_transaction_commit = false
+```
+
+`self.enqueue_after_transaction_commit = false` is a class-level setting that Rails 8.1 added to Active Job. Its default is to hold a job back until an open database transaction commits. Our other jobs turn that off, and so does this one, because the detector queues it straight after its insert, and a test or a caller inside a transaction should still see the job queued at once.
+
+```ruby
+  def perform(milestone_id)
+```
+
+The `perform` method is what Solid Queue calls when the job runs. Its argument is only the row id, never the subscriber or any Kit data, so nothing private sits in the queue table.
+
+```ruby
+    milestone = Milestone.find_by(id: milestone_id)
+    return if milestone.nil? || milestone.tagged_at
+```
+
+`Milestone.find_by(id: milestone_id)` returns the row or `nil` (unlike `find`, which raises). `return if milestone.nil? || milestone.tagged_at` stops quietly when the row is gone or already has a `tagged_at`. That is what makes a second run harmless.
+
+```ruby
+    client = Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
+```
+
+`Kit::TokenManager.fresh_token` returns a valid access token and refreshes it first if less than 24 hours remain. `Kit::Client.new(access_token:)` builds the Kit client with that token. The token lives only in these two lines.
+
+```ruby
+    tagged = Milestones::Tagger.call(client: client, subscriber_id: milestone.kit_subscriber_id)
+    milestone.update!(tagged_at: tagged.tagged_at)
+```
+
+`Milestones::Tagger.call` finds or creates the tag and tags the subscriber, and returns a small value with `tagged_at`. `milestone.update!(tagged_at: ...)` writes that time to the row; the bang `!` makes it raise if the save fails rather than return `false`.
+
+```ruby
+end
+```
+
+The final `end` closes the class. There is no `rescue` in this job any more: hiding Kit's error text moved into `KitRetry`, so both Kit jobs share it.
+
 ### src/app/mailers/application_mailer.rb
 <!-- sha: 51b58ee6215d -->
 
@@ -38,12 +183,14 @@ The parent of every mailer. Days Since sends no email, so this file stays unused
 The parent of every database model. Each model we add later inherits from it. Nothing else lives here yet.
 
 ### src/app/jobs/process_delivery_job.rb
-<!-- sha: fedc20ee5c15 -->
+<!-- sha: cd48cbf2074d -->
 
 The background job that runs after `Webhooks::Ingest` has stored new events (CON-days-since-002 section 2.2). A job is work done outside the request. See [Solid Queue](../02-rails.md#solid-queue-and-the-dev-queue-database) and [jobs must be safe to run twice](../02-rails.md#jobs-must-be-safe-to-run-twice).
 
 ```ruby
 class ProcessDeliveryJob < ApplicationJob
+  include KitRetry
+
   self.enqueue_after_transaction_commit = false
 
   def perform(event_ids)
@@ -51,7 +198,7 @@ class ProcessDeliveryJob < ApplicationJob
     unknown_types = Set.new
 ```
 
-`self.enqueue_after_transaction_commit = false` keeps the enqueue inside the transaction in `Webhooks::Ingest` (see below). `perform` is the method Active Job calls. It receives Kit event ids (UUID strings), not database ids. `where(... processed_at: nil)` keeps only rows that have not been processed, which is what makes a re-run harmless. `index_by(&:kit_event_id)` turns the list into a hash from event id to row (`&:kit_event_id` is shorthand for "call `kit_event_id` on each item"). `Set.new` is a collection with no repeats, used below to log once per type.
+`include KitRetry` (Slice 3) adds the shared retry rule from `app/jobs/concerns/kit_retry.rb`: when the milestone detector's Kit read answers 429 or 5xx, the whole job is run again after 5, 10 and 20 seconds (longer when Kit sends `Retry-After`), four tries in all. `self.enqueue_after_transaction_commit = false` keeps the enqueue inside the transaction in `Webhooks::Ingest` (see below). `perform` is the method Active Job calls. It receives Kit event ids (UUID strings), not database ids. `where(... processed_at: nil)` keeps only rows that have not been processed, which is what makes a re-run harmless. `index_by(&:kit_event_id)` turns the list into a hash from event id to row (`&:kit_event_id` is shorthand for "call `kit_event_id` on each item"). `Set.new` is a collection with no repeats, used below to log once per type.
 
 ```ruby
     event_ids.uniq.filter_map { |id| rows[id] }.each do |event|
@@ -61,7 +208,7 @@ class ProcessDeliveryJob < ApplicationJob
   end
 ```
 
-We go through the ids in the order given, skip repeats (`uniq`) and ids with no unprocessed row (`filter_map` keeps only the non-`nil` results). For each event we run the handlers first and set `processed_at` after. If a handler raises, `update!` is never reached, the exception leaves the job (Solid Queue puts it in its failed table, so the failure is visible), and this event and every later one stay unprocessed. A re-run starts from them. There is no `retry_on`, on purpose.
+We go through the ids in the order given, skip repeats (`uniq`) and ids with no unprocessed row (`filter_map` keeps only the non-`nil` results). For each event we run the handlers first and set `processed_at` after. If a handler raises, `update!` is never reached, the exception leaves the job (Solid Queue puts it in its failed table, so the failure is visible), and this event and every later one stay unprocessed. A re-run starts from them. Slice 1 had no retry on purpose. Slice 3 adds one for exactly two errors, a Kit rate limit and a Kit outage, through `KitRetry`; every other error still leaves the job at once and shows in the failed table. The retry is safe because a re-run only touches events that are still unprocessed.
 
 ```ruby
   def handle(event, unknown_types)
@@ -78,6 +225,51 @@ We go through the ids in the order given, skip repeats (`uniq`) and ids with no 
 ```
 
 The dispatch table from the contract. A new subscriber goes to the milestone detector and then the canary round-trip check, in that order. A tag event is stored and nothing else happens. Any other type is stored too and logged, once per type per run (`Set#add?` answers `nil` when the value was already there). Unknown types are never dropped silently. The handlers receive the `WebhookEvent` row, because the row is all we keep.
+
+### src/app/models/milestone.rb
+<!-- sha: 4d5ffc3fc02a -->
+
+The model for the `milestones` table: one row each time the subscriber total passes a threshold such as 100, 1,000 or 1,337. A model is a Ruby class that Active Record ties to one table.
+
+```ruby
+# A subscriber total that crossed one of the manifest thresholds (AS section 4, CON-days-since-003 section 2.4).
+# created_at is the milestone's time (when we recorded it); tagged_at is when Kit said the tag was applied, and stays
+# nil until then. The unique index on (kit_connection_id, threshold) is what makes a repeated event a no-op. There is no
+# belongs_to: the connection lives in another SQLite file. A model never names a service (spec/architecture/boundaries_spec.rb),
+# so who writes rows is told in app/services/milestones/detector.rb and app/jobs/tag_milestone_job.rb, not here.
+```
+
+A comment block. Two facts matter. `created_at` is when we recorded the milestone, and `tagged_at` is when Kit said the tag was applied, so `nil` there means not tagged yet. And there is no `belongs_to :kit_connection`, because the connection lives in a different SQLite file and Rails cannot join across files. The boundary spec also forbids a model naming a service, so the comment points at the files that write the rows.
+
+```ruby
+class Milestone < ApplicationRecord
+```
+
+`class Milestone < ApplicationRecord` gives us `Milestone.create!`, `Milestone.where` and the rest for free. The table name `milestones` is worked out from the class name.
+
+```ruby
+  validates :threshold, numericality: { only_integer: true, greater_than: 0 }
+```
+
+`validates :threshold, numericality: { only_integer: true, greater_than: 0 }` refuses a row whose threshold is not a whole number above zero. Validations run on `save` and `create!`, but not on `insert_all`, which skips them for speed. The detector uses `insert_all`, but the threshold comes from the manifest, never from outside.
+
+```ruby
+  validates :kit_connection_id, :kit_subscriber_id, presence: true
+```
+
+`validates :kit_connection_id, :kit_subscriber_id, presence: true` lists two columns in one call. Both must be present. The database says `null: false` as well, so the rule is enforced twice.
+
+```ruby
+  scope :untagged, -> { where(tagged_at: nil) }
+```
+
+`scope :untagged, -> { where(tagged_at: nil) }` defines `Milestone.untagged`. A scope is a named query. The `->` is a lambda (a small anonymous function) that Rails calls when the scope is used. `where(tagged_at: nil)` turns into `WHERE tagged_at IS NULL`, and it can be chained, for example `Milestone.untagged.where(...)`.
+
+```ruby
+end
+```
+
+The `end` closes the class.
 
 ### src/app/models/webhook_event.rb
 <!-- sha: 86c6c334873e -->
@@ -98,9 +290,304 @@ end
 A stub. The canary slices will fill in `Canary::RoundTrip.observe(event)`, which marks a pending round-trip check as seen when the subscriber id matches. Today the method has an empty body, so calling it does nothing and makes no Kit call. A `module` with `def self.observe` is a Ruby namespace with a function in it, like a static method. The folder `app/services/` is an autoload root, so `app/services/canary/round_trip.rb` defines `Canary::RoundTrip`.
 
 ### src/app/services/milestones/detector.rb
-<!-- sha: 0fcbbbfdda5e -->
+<!-- sha: 0306348030fb -->
 
-A stub for Slice 3. `Milestones::Detector.call(event)` will read Kit's list total and record a milestone when it reaches 100, 1,000 or 1,337. Today it is empty. Specs replace it with a spy to count calls.
+The real milestone detector. Each `subscriber.created` webhook event calls it. It asks Kit for the subscriber total and records a milestone row for every threshold the total has reached, then queues the tagging job.
+
+```ruby
+module Milestones
+```
+
+`module Milestones` is the namespace, shared with `Tagger`.
+
+```ruby
+  # CON-days-since-003 section 2.4, the real thing. For a subscriber.created event it reads Kit's subscriber total and
+  # records a Milestone for every manifest threshold m with baseline < m <= total, once each (I-10, QA-04). Only the
+  # insert that wins the unique index queues TagMilestoneJob, so two events at the same moment tag once.
+  #
+  # The order matters. The thresholds still pending are worked out before any Kit call, so once every milestone is
+  # recorded an event costs nothing. A burst (one read that passes several thresholds) gives one row per threshold, all
+  # carrying this event's subscriber. Kit errors are raised as they are and nothing is written, so ProcessDeliveryJob
+  # can retry the event. event is the WebhookEvent row (ids only). client is for specs; the default is the stored token.
+```
+
+A comment block. Three rules matter. A milestone is a threshold above the connection's baseline (a list that started at 100 never earns 100). Only the insert that wins the unique index queues a job, so two events at once tag once. And the work is ordered so that, once every milestone is recorded, an event costs no Kit call at all.
+
+```ruby
+  module Detector
+```
+
+`module Detector` is a bag of functions again.
+
+```ruby
+    # The delayed correctness run is queued a little after the 10 minutes in which a milestone may stay untagged.
+    CHECK_DELAY = 11.minutes
+```
+
+`CHECK_DELAY = 11.minutes` is a constant. `11.minutes` is an Active Support helper that makes a duration, and Rails turns it into seconds when it schedules a job. The correctness check runs 11 minutes later because a milestone may stay untagged for 10 minutes before it counts as late.
+
+```ruby
+    def self.call(event, client: nil)
+```
+
+`def self.call(event, client: nil)` takes the webhook event row and an optional client. Specs hand in a fake client. The default `nil` means "use the real one".
+
+```ruby
+      connection = KitConnection.current or raise Kit::NotConnected, "no Kit connection has been stored yet"
+```
+
+`KitConnection.current or raise Kit::NotConnected, "..."` takes the stored connection. `or` is a low-precedence `||`: when the left side is `nil` the right side runs, and `raise` stops the method. With no connection there is nothing to compare against, so it is an error, which the caller (`ProcessDeliveryJob`) will not retry.
+
+```ruby
+      pending = pending_thresholds(connection)
+      return if pending.empty?
+```
+
+`pending = pending_thresholds(connection)` works out which thresholds still need a row before any Kit call is made. `return if pending.empty?` ends the method with no Kit call and no token use when there is nothing to do.
+
+```ruby
+      return skip_without_subscriber(event) if event.subscriber_id.nil?
+```
+
+`return skip_without_subscriber(event) if event.subscriber_id.nil?` handles an event that came without a subscriber id. With nobody to tag, it logs one line and returns.
+
+```ruby
+      client ||= Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
+```
+
+`client ||= Kit::Client.new(access_token: Kit::TokenManager.fresh_token)` is Ruby's "assign if empty": it builds the real client only when none was passed in. The token is asked for only now, after the checks above, so an idle event never touches it.
+
+```ruby
+      total = client.subscriber_total
+      record(connection, pending.select { |threshold| threshold <= total }, event.subscriber_id)
+```
+
+`client.subscriber_total` is one Kit read that returns the count of all subscribers. `pending.select { |threshold| threshold <= total }` keeps the thresholds the total has reached, and `record` writes them. If Kit failed, the error simply escapes: nothing has been written, so the whole event can be retried.
+
+```ruby
+    end
+```
+
+`end` closes `call`.
+
+```ruby
+    # Thresholds above the baseline (a baseline of 100 never earns 100, I-10) that have no row yet.
+```
+
+A comment for the next method: thresholds above the baseline that have no row yet.
+
+```ruby
+    def self.pending_thresholds(connection)
+      done = Milestone.where(kit_connection_id: connection.id).pluck(:threshold)
+      Canary::Manifest.milestones.select { |threshold| threshold > connection.baseline_total && !done.include?(threshold) }.sort
+```
+
+`pending_thresholds` gets the thresholds already stored for this connection with `pluck(:threshold)`, which returns a plain array of numbers without building model objects. Then `Canary::Manifest.milestones.select { ... }` keeps those above the baseline and not in the stored list, and `.sort` makes the order smallest first.
+
+```ruby
+    end
+    private_class_method :pending_thresholds
+```
+
+`end` closes the method, and `private_class_method` hides it from callers outside the module.
+
+```ruby
+    # One INSERT per call, no wrapping transaction: the statement is the guard. Rows that lost the race to another event
+    # come back missing from the result, and get no job. The jobs are queued after the insert has committed.
+```
+
+A comment block. It explains the safety of one `INSERT` with no wrapping transaction. The statement itself is the guard, and a row that lost the race to another event is absent from what comes back, so it gets no job.
+
+```ruby
+    def self.record(connection, thresholds, subscriber_id)
+      return if thresholds.empty?
+```
+
+`def self.record` returns early if the list is empty.
+
+```ruby
+      # Rails 7 and later set created_at and updated_at in insert_all by default. The times are given here anyway, so the row
+      # carries the one Time.current of this call (the correctness check reads created_at).
+      now = Time.current
+```
+
+A comment and `now = Time.current`. Rails 7 and later fill `created_at` and `updated_at` in `insert_all` on their own, so the values are not strictly needed. They are given here anyway, so every row of one call carries the same time, taken from `Time.current`. The correctness check reads `created_at`, so it has to be right. (An earlier version of this comment said `insert_all` skips the timestamps. That was wrong for this Rails.) `Time.current` follows Rails' time zone and the test clock.
+
+```ruby
+      rows = thresholds.map do |threshold|
+        { kit_connection_id: connection.id, threshold: threshold, kit_subscriber_id: subscriber_id, created_at: now, updated_at: now }
+      end
+```
+
+`rows = thresholds.map do |threshold| { ... } end` builds one hash per threshold. A `map` block returns its last value, so each hash becomes an element of `rows`. The hash holds the connection id, the threshold, the subscriber of this event and the two times. No email or name is included.
+
+```ruby
+      ids = Milestone.insert_all(rows, unique_by: %i[kit_connection_id threshold], returning: %w[id]).rows.flatten
+```
+
+`Milestone.insert_all(rows, unique_by: %i[kit_connection_id threshold], returning: %w[id])` sends all rows in one SQL statement. `unique_by:` names the unique index, and a row that would break it is skipped without an error. `returning: %w[id]` asks the database to answer with the ids of the rows it really inserted. `%i[...]` and `%w[...]` are Ruby shorthand for an array of symbols and an array of strings. `.rows.flatten` turns the answer `[[7], [8]]` into `[7, 8]`.
+
+```ruby
+      ids.each { |id| TagMilestoneJob.perform_later(id) }
+```
+
+`ids.each { |id| TagMilestoneJob.perform_later(id) }` queues one tagging job per row that was really inserted. The loser of a race has an empty `ids`, so it queues nothing. That is the point of the whole design.
+
+```ruby
+      return if ids.empty?
+```
+
+`return if ids.empty?` skips the delayed check when nothing was recorded.
+
+```ruby
+      Canary::Manifest.event_triggered_ids.each { |check_id| RunCheckJob.set(wait: CHECK_DELAY).perform_later(check_id) }
+```
+
+`RunCheckJob.set(wait: CHECK_DELAY).perform_later(check_id)` queues the correctness run to start 11 minutes from now. `set(wait:)` adds options to the job before it is queued. It is done once for each check the manifest says is triggered by events.
+
+```ruby
+    end
+    private_class_method :record
+```
+
+`end` closes `record`; `private_class_method :record` hides it.
+
+```ruby
+    # Without a subscriber id there is nobody to tag. The gap shows in milestone_correctness (rule 2). Ids only in the log.
+```
+
+A comment: with no subscriber id there is nobody to tag, and the gap will show up in the correctness check. Only ids are logged.
+
+```ruby
+    def self.skip_without_subscriber(event)
+      Rails.logger.info("milestone: event #{event.kit_event_id} has no subscriber id, nothing recorded")
+    end
+```
+
+`skip_without_subscriber` logs one line with the Kit event id. `Rails.logger.info` writes to the application log. The text holds no name, email or token.
+
+```ruby
+    private_class_method :skip_without_subscriber
+  end
+end
+```
+
+The last lines close the method hiding, the `Detector` module and the `Milestones` namespace.
+
+### src/app/services/milestones/tagger.rb
+<!-- sha: 040f117ab24c -->
+
+Finds or creates the milestone tag in Kit and puts one subscriber in it. The background job and the live probe task both call it, so they cannot behave differently.
+
+```ruby
+module Milestones
+```
+
+`module Milestones` opens a namespace, the same as `Milestones::Detector` next door. `app/services` is an autoload root, so `app/services/milestones/tagger.rb` must define `Milestones::Tagger`.
+
+```ruby
+  # Finds or creates the milestone tag in Kit and puts one subscriber in it. It is shared by TagMilestoneJob and the live
+  # probe (rake kit:milestone_probe), so both do exactly the same thing. It returns what Kit said, and raises the typed
+  # Kit errors untouched: the callers decide what to retry.
+  #
+  # What Kit does when a tag name already exists is not captured ([A]). So a 2xx from the create is accepted whatever it
+  # holds, and a 422 is answered by listing the tags again: a parallel job may have just made it.
+```
+
+A comment block. It returns what Kit said and lets the typed Kit errors pass through untouched, because the job and the probe decide what to retry. It also admits one gap: what Kit does when a tag name already exists was never captured, so the code is built not to depend on it (a 2xx is accepted, a 422 is answered with a second list).
+
+```ruby
+  module Tagger
+```
+
+`module Tagger` is a module used as a bag of functions. There is nothing to keep between calls, so no object is needed.
+
+```ruby
+    # The first page of tags (Kit sends up to 500) says there is more and the tag is not on it. Creating the tag now could
+    # make a duplicate, so nothing is created. Not retried: waiting does not change it.
+    class TagListIncomplete < StandardError; end
+```
+
+`class TagListIncomplete < StandardError; end` is our own error. A class that inherits from `StandardError` is an ordinary Ruby error that `rescue` can catch, and the `; end` puts an empty body on one line. It is raised when Kit says there is another page of tags and ours is not on the first page. The comment explains why nothing is created then: it could duplicate a tag we simply did not see.
+
+```ruby
+    Tagged = Data.define(:tag_id, :tagged_at)
+```
+
+`Tagged = Data.define(:tag_id, :tagged_at)` makes a small read-only value with two fields, which `call` returns. `Data.define` is Ruby 3.2's light record type, a frozen cousin of `Struct`.
+
+```ruby
+    def self.call(client:, subscriber_id:)
+      tag_id = tag_id_for(client)
+      body = client.tag_subscriber(tag_id: tag_id, subscriber_id: subscriber_id)
+      Tagged.new(tag_id: tag_id, tagged_at: parse_time(body.dig("subscriber", "tagged_at")))
+    end
+```
+
+`def self.call(client:, subscriber_id:)` takes two keyword arguments (the colon after the name makes them required and named). It finds the tag id, asks Kit to tag the subscriber, and wraps the result. `body.dig("subscriber", "tagged_at")` walks into nested hashes and gives `nil` instead of raising if a step is missing. `parse_time` turns Kit's text into a time.
+
+```ruby
+    def self.tag_id_for(client)
+      listing = client.tags
+      found = find_tag(listing)
+      return found["id"] if found
+      raise TagListIncomplete, "the tag list has another page and the milestone tag is not on the first" if listing.dig("pagination", "has_next_page")
+
+      create_tag(client)
+    end
+    private_class_method :tag_id_for
+```
+
+`tag_id_for` lists the tags with `client.tags` and looks for ours with `find_tag`. `return found["id"] if found` returns early when the tag exists. Otherwise, `listing.dig("pagination", "has_next_page")` being true means the list was cut off, so it raises `TagListIncomplete` and creates nothing. Only when the list is complete and the tag is truly absent does it call `create_tag`. `private_class_method :tag_id_for` makes the method callable only inside this module, the module-level version of `private`.
+
+```ruby
+    # A 422 from the create means "not accepted". If a second list now has the tag, a parallel job made it: use it.
+    # If not, the 422 is real and is raised again.
+    def self.create_tag(client)
+      client.create_tag(name: Canary::Manifest.milestone_tag).dig("tag", "id")
+    rescue Kit::Unprocessable
+      found = find_tag(client.tags)
+      raise unless found
+
+      found["id"]
+    end
+    private_class_method :create_tag
+```
+
+`create_tag` posts the new tag with the name from the manifest (`Canary::Manifest.milestone_tag`) and takes the id out of Kit's answer. The `rescue Kit::Unprocessable` is a method-level rescue for Kit's 422. A 422 can mean a parallel job made the tag a moment ago, so it lists again. If the tag is there now, its id is used. If not, a bare `raise` throws the same 422 again, because the failure is real.
+
+```ruby
+    # Kit's own case rules for tag names are not captured, so the match ignores case and outer spaces, and the lowest id
+    # wins when several match. That avoids making a near-duplicate.
+    def self.find_tag(listing)
+      wanted = Canary::Manifest.milestone_tag
+      listing["tags"].select { |tag| tag["name"].strip.casecmp?(wanted) }.min_by { |tag| tag["id"] }
+    end
+    private_class_method :find_tag
+```
+
+`find_tag` picks our tag out of a list. Kit's rules for upper and lower case in tag names were never captured, so the match ignores case and outer spaces: `tag["name"].strip.casecmp?(wanted)` is true when the two strings are equal ignoring case. `min_by { |tag| tag["id"] }` takes the lowest id when several match, so we never invent a near-duplicate.
+
+```ruby
+    # Kit's time as UTC. A value that is not an ISO 8601 time becomes now, with one log line naming only this module, so a
+    # tagging that worked is never repeated just because of a time format.
+    def self.parse_time(value)
+      Time.iso8601(value).utc
+    rescue ArgumentError, TypeError
+      Rails.logger.warn("#{name}: the tagged_at from Kit was not an ISO 8601 time, using the current time")
+      Time.current.utc
+    end
+    private_class_method :parse_time
+```
+
+`parse_time` reads Kit's time with `Time.iso8601(value).utc`, a standard-library parser that raises `ArgumentError` for text that is not an ISO 8601 time and `TypeError` for `nil`. The method-level `rescue` catches both and answers with the current time instead, after logging one line that holds only the module name (`name` is the module's own name). The tagging already worked, so repeating it just because of a time format would be worse than a slightly wrong time. Nothing from Kit's body goes into the log.
+
+```ruby
+  end
+end
+```
+
+The two `end`s close the module and the namespace.
 
 ### src/app/services/webhooks/ingest.rb
 <!-- sha: e8ce66e5fc32 -->
@@ -425,7 +912,7 @@ end
 `end` closes the class.
 
 ### src/app/services/canary/checks/base.rb
-<!-- sha: db6ee61d7871 -->
+<!-- sha: 862c5a2ab84b -->
 
 What every check has in common. `call` returns a `Result` with a `status` (`pass`, `fail` or `error`) and an `evidence` hash. `fail` means the check judged and found a problem. `error` means it could not judge. Subclasses write only `perform`.
 
@@ -463,11 +950,11 @@ A comment block. Evidence holds ids, statuses and failing paths, never an email,
 `Result = Data.define(:status, :evidence)` makes a small unchangeable value class with two fields. `Result.new(status: "pass", evidence: {})` builds one.
 
 ```ruby
-      # Raised by a check whose slice has not been built yet (token_health and milestone_correctness, Part B).
+      # Raised by Base#perform itself: a check class that forgot to define perform is recorded as an error, never a pass.
       class NotBuilt < StandardError; end
 ```
 
-`NotBuilt` is an error class for a check whose slice is not written yet. `< StandardError` makes it a normal error, and `; end` closes the empty class on the same line.
+`NotBuilt` is an error class for a check class that has no `perform` of its own. All six checks are real now, so it only guards against a future check that forgot to write `perform`: the run is recorded as an error, never as a pass. `< StandardError` makes it a normal error, and `; end` closes the empty class on the same line.
 
 ```ruby
       # The longest one Kit call can take: open timeout plus read timeout. A check stops starting Kit calls
@@ -508,7 +995,7 @@ A comment block. Evidence holds ids, statuses and failing paths, never an email,
 
 ```ruby
       def perform
-        raise NotBuilt, "#{self.class.name} is built in Slice 4 Part B"
+        raise NotBuilt, "#{self.class.name} does not define perform"
       end
 ```
 
@@ -590,11 +1077,12 @@ A comment about `kit_failure`: we keep the status, our own class name and a shor
         elsif error.is_a?(Kit::ShapeDrift) then "shape_drift"
         elsif error.is_a?(Kit::Unauthorized) then "unauthorized"
         elsif error.is_a?(Kit::NotConnected) then "not_connected"
+        elsif error.is_a?(Kit::ConnectionLost) then "connection_lost"
         else "unexpected_status"
         end
 ```
 
-`kit_failure` picks a reason word from the kind of error. A timeout or a refused connection has no HTTP status, so the error's `kind` (decided from the exception class in `Kit::Client`, never from text) gives `timeout` or `no_answer`. A shape change gives `shape_drift`. `if / elsif / else` as the right-hand side of `reason =` gives the value of the branch that ran.
+`kit_failure` picks a reason word from the kind of error. A timeout or a refused connection has no HTTP status, so the error's `kind` (decided from the exception class in `Kit::Client`, never from text) gives `timeout` or `no_answer`. A shape change gives `shape_drift`. Slice 3 adds `connection_lost` for `Kit::ConnectionLost`, so an error from a lost login is named instead of falling to `unexpected_status`. `if / elsif / else` as the right-hand side of `reason =` gives the value of the branch that ran.
 
 ```ruby
         evidence = { "http_status" => error.status, "error_class" => error.class.name, "reason" => reason }
@@ -726,24 +1214,140 @@ end
 The `end`s close the class and the modules.
 
 ### src/app/services/canary/checks/milestone_correctness.rb
-<!-- sha: d77aff35a95c -->
+<!-- sha: 6a31a71ef66d -->
 
-A placeholder. The real check is built in Slice 4 Part B.
+The check that the milestone feature worked. It runs once a day and again 11 minutes after each recorded milestone. It makes at most one Kit call and fails when a milestone has no tag after 10 minutes or when Kit's total passed a threshold that nobody recorded.
 
 ```ruby
 module Canary
   module Checks
-    # Built in Slice 4 Part B. Until then it answers NotBuilt, which RunCheckJob records as status error, so the
-    # manifest can name all six checks today.
 ```
 
-A comment. Until Part B, the class inherits `Base#perform`, which raises `NotBuilt`. `RunCheckJob` records that as status `error`, so the manifest can already name all six checks.
+Two nested modules: `Canary::Checks`.
+
+```ruby
+    # CON-days-since-003 section 1.1 (row milestone_correctness). It runs daily and, after each recorded milestone,
+    # 11 minutes later. Two rules:
+    #
+    #   rule 1 (no Kit call)  a Milestone of this connection with no tagged_at and created more than 10 minutes ago is a fail
+    #   rule 2 (one Kit call) a manifest threshold m with baseline < m <= Kit's subscriber total and no Milestone row is a fail
+    #
+    # A fail beats an error: if rule 1 failed and the Kit call then fails, the result is still the fail. A Kit problem
+    # with rule 1 clean means the check could not judge, so it is an error (a 401 too: token_health owns that signal).
+    # The evidence holds thresholds, whole numbers and ages only: no subscriber id, no email, no Kit wording.
+```
+
+A comment block with the two rules. Rule 1 needs no Kit call: a row of this connection with no `tagged_at` that was created more than 10 minutes ago is a fail. Rule 2 needs one call: a manifest threshold that the Kit total has passed (above the baseline) with no row is a fail. A fail beats an error. If rule 1 failed and the Kit read then failed, the answer is still the fail. If rule 1 is clean and Kit failed, the check could not judge, so it is an error (even a 401, because `token_health` owns that signal). The evidence holds thresholds, whole numbers and ages only.
 
 ```ruby
     class MilestoneCorrectness < Base
+      OVERDUE_AFTER = 10.minutes
 ```
 
-`class MilestoneCorrectness < Base` with an empty body. It has no code of its own yet.
+`class MilestoneCorrectness < Base` and the constant `OVERDUE_AFTER = 10.minutes`, a duration Active Support makes from the number.
+
+```ruby
+      def perform
+        state = Canary::KitAccess.connection_state
+        return error_with("Kit::NotConnected", "reason" => "not_connected") unless state
+```
+
+`perform` reads `connection_state` and answers an error with the reason `not_connected` when there is none.
+
+```ruby
+        overdue = overdue_rows(state[:id])
+```
+
+`overdue = overdue_rows(state[:id])` runs rule 1 first. `state[:id]` is the connection's id, which `KitAccess` now includes so that a milestone row can be matched to its connection.
+
+```ruby
+        evidence = { "baseline_total" => state[:baseline_total], "overdue" => overdue, "missing" => [] }
+```
+
+`evidence` is the hash that every outcome shares: the baseline, the overdue list and an empty `missing` list that rule 2 fills in later.
+
+```ruby
+        total = read_total
+```
+
+`total = read_total` makes the one Kit call. `read_total` returns either the number or the error that stopped it.
+
+```ruby
+        return kit_trouble(total, overdue, evidence) if total.is_a?(Kit::Error)
+```
+
+`return kit_trouble(...) if total.is_a?(Kit::Error)` handles that error case. `is_a?` asks whether an object is an instance of a class. The answer is a value here, not a raised error, so rule 1's result is not lost.
+
+```ruby
+        evidence.merge!("total_count" => total, "missing" => missing_thresholds(state, total))
+```
+
+`evidence.merge!(...)` changes the hash in place (the bang `!` marks a method that mutates its receiver) by adding the total and the missing thresholds.
+
+```ruby
+        overdue.empty? && evidence["missing"].empty? ? pass(evidence) : fail_with(evidence)
+```
+
+`overdue.empty? && evidence["missing"].empty? ? pass(evidence) : fail_with(evidence)` picks a pass only when both rules are clean.
+
+```ruby
+      end
+```
+
+`end` closes `perform`.
+
+```ruby
+      private
+```
+
+`private` for the helper methods.
+
+```ruby
+      # The total, or the Kit error that stopped us reading it (returned, so the caller can let rule 1 win).
+      def read_total
+```
+
+`read_total` returns `kit_client.subscriber_total` (the Kit call, one read of the subscribers list with a count) or, in its method-level `rescue Kit::Error => e`, returns the error object itself. Returning an exception instead of raising it lets the caller choose, which is the trick that makes "a fail beats an error" work.
+
+```ruby
+        kit_client.subscriber_total
+      rescue Kit::Error => e
+        e
+      end
+```
+
+The `rescue` branch and the `end` of `read_total`: the error `e` is the return value.
+
+```ruby
+      # Rule 1 already failed: keep the fail and note that rule 2 could not be read. Otherwise nothing can be judged.
+      def kit_trouble(error, overdue, evidence)
+        return error_with(error.class.name, kit_failure(error)) if overdue.empty?
+
+        fail_with(evidence.merge("rule_2_error" => kit_failure(error)["reason"]))
+      end
+```
+
+`kit_trouble` decides what a Kit error means. If rule 1 already found overdue rows, the result is still a fail, now with a `rule_2_error` note holding only a short fixed reason from `kit_failure`. Otherwise the check cannot judge, and `error_with` records the error class name and the reason.
+
+```ruby
+      def overdue_rows(connection_id)
+        now = clock.call
+        Milestone.untagged.where(kit_connection_id: connection_id).where(created_at: ...(now - OVERDUE_AFTER)).order(:threshold).map do |row|
+          { "threshold" => row.threshold, "age_minutes" => ((now - row.created_at) / 60).floor }
+        end
+      end
+```
+
+`overdue_rows(connection_id)` is rule 1. `clock.call` is the check's clock (fixed in specs). `Milestone.untagged.where(kit_connection_id: connection_id)` uses the scope from the model. `where(created_at: ...(now - OVERDUE_AFTER))` uses a beginless range, `...x` means "everything before x", and Rails turns it into `created_at < x`. `.order(:threshold)` gives the smallest first, and `map` builds one hash per row with the threshold and the age in whole minutes (`(now - row.created_at) / 60` is seconds divided by 60, and `.floor` drops the fraction). No subscriber id is in it.
+
+```ruby
+      def missing_thresholds(state, total)
+        recorded = Milestone.where(kit_connection_id: state[:id]).pluck(:threshold)
+        Canary::Manifest.milestones.select { |m| state[:baseline_total] < m && m <= total && !recorded.include?(m) }.sort
+      end
+```
+
+`missing_thresholds` is rule 2. `recorded` is the thresholds already stored for this connection. Then `Canary::Manifest.milestones.select { ... }` keeps those where the baseline is below the threshold and the threshold is at most the Kit total and no row exists, and `.sort` makes them ascending. The test mirrors the detector's own rule, so a healthy system finds nothing.
 
 ```ruby
     end
@@ -754,24 +1358,173 @@ end
 The `end`s close the class and the two modules.
 
 ### src/app/services/canary/checks/token_health.rb
-<!-- sha: 08f6c33b1bc9 -->
+<!-- sha: 5bcde3c7afc0 -->
 
-A placeholder. The real check is built in Slice 4 Part B.
+The hourly check that Kit still accepts our stored login. It asks the token manager for a fresh token, calls Kit's account endpoint with it and judges the answer. It also watches one Kit behaviour that we rely on, whether Kit accepts a refresh token a second time.
 
 ```ruby
 module Canary
   module Checks
-    # Built in Slice 4 Part B. Until then it answers NotBuilt, which RunCheckJob records as status error, so the
-    # manifest can name all six checks today.
 ```
 
-A comment. Until Part B, the class inherits `Base#perform`, which raises `NotBuilt`. `RunCheckJob` records that as status `error`, so the manifest can already name all six checks.
+Two nested modules: `Canary::Checks`, the folder `app/services/canary/checks/`.
+
+```ruby
+    # CON-days-since-003 section 1.1 (row token_health), CON-days-since-001 section 1.2 and section 7. Once an hour it asks
+    # the token manager for a fresh token and calls GET /v4/account with it. It never forces a refresh: fresh_token
+    # refreshes by itself when fewer than 24 hours are left, and that is the only refresh this check can cause.
+    #
+    #   pass  the account answered 200 and Kit's refresh token rule (reuse accepted or refused) is unchanged
+    #   fail  the stored login is dead (invalid_grant or a lost connection), Kit refused the access token (401, at the
+    #         refresh or at the account call), or the reuse rule changed since the last time we looked
+    #   error the check could not judge: Kit said 429 or 5xx, did not answer, sent a different shape, or no connection
+    #         exists yet
+    #
+    # The evidence holds ids, statuses, times and booleans only. Never a token, the account name or any Kit wording.
+```
+
+A comment block with the verdicts. `pass` means the account answered 200 and the reuse rule did not change. `fail` means the login is dead, Kit refused the access token with 401, or the reuse rule flipped. `error` means the check could not judge (Kit said 429 or 5xx, did not answer, sent a different shape, or there is no connection yet). It never forces a refresh: `fresh_token` refreshes by itself when fewer than 24 hours are left, and that is the only refresh this check can cause. The evidence is ids, statuses, times and booleans only.
 
 ```ruby
     class TokenHealth < Base
 ```
 
-`class TokenHealth < Base` with an empty body. It has no code of its own yet.
+`class TokenHealth < Base` makes a check. `Base` supplies `pass`, `fail_with`, `error_with`, the clock and the time budget.
+
+```ruby
+      def initialize(token_source: Kit::TokenManager, **options)
+        super(**options)
+        @token_source = token_source
+      end
+```
+
+`def initialize(token_source: Kit::TokenManager, **options)` takes a keyword with a default. Specs pass a fake token source. `super(**options)` hands every other keyword (the clock, the client, the time budget) up to `Base#initialize`; `**` collects and spreads a hash of keywords. `@token_source = token_source` keeps it in an instance variable, a value that belongs to this object.
+
+```ruby
+      def perform
+        before = Canary::KitAccess.connection_state
+        return error_with("Kit::NotConnected", "reason" => "not_connected") unless before
+```
+
+`perform` starts by reading `Canary::KitAccess.connection_state`, the five safe facts about the connection (never a token). `return error_with(...) unless before` ends the check as an error when there is no connection, with the class name `Kit::NotConnected` and a plain reason.
+
+```ruby
+        @step = "refresh"
+```
+
+`@step = "refresh"` records which stage the check has reached. If something fails, the evidence says whether it was the refresh or the account call, which are different faults.
+
+```ruby
+        @last_known = last_recorded_flag(before)
+```
+
+`@last_known = last_recorded_flag(before)` reads the reuse flag from the previous run, described below, before this run can change it.
+
+```ruby
+        token = @token_source.fresh_token
+```
+
+`token = @token_source.fresh_token` is the only line that can cause a refresh. It returns a valid access token, and the stored connection may have changed underneath it.
+
+```ruby
+        return error_with("TimeBudget", facts(before, before)) unless time_for?
+```
+
+`return error_with("TimeBudget", ...) unless time_for?` ends the check as an error if the refresh took so long that the account call would not fit in the time the check is allowed. `time_for?` comes from `Base`.
+
+```ruby
+        @step = "account"
+```
+
+`@step = "account"` moves the marker on, so a failure from here on is reported as an account failure.
+
+```ruby
+        client = @client || Canary::KitAccess.client_for(token)
+        account = client.account
+```
+
+`client = @client || Canary::KitAccess.client_for(token)` uses a client the spec injected, or builds a real one from the token. Going through `KitAccess` keeps the Kit client class out of this file, which the boundary spec requires. `client.account` is the call to `GET /v4/account`.
+
+```ruby
+        judge(before, client.last_status, account)
+```
+
+`judge(before, client.last_status, account)` compares the answers and returns the result. `client.last_status` is the HTTP status of the last call, which is stored as `http_status` in the evidence.
+
+```ruby
+      rescue Kit::InvalidGrant, Kit::ConnectionLost
+        fail_with(facts(before, Canary::KitAccess.connection_state || before))
+```
+
+`rescue Kit::InvalidGrant, Kit::ConnectionLost` catches the two errors that mean the stored login is dead. It answers `fail_with(facts(...))` with the connection's state as it is now (the refresh may have marked it `lost`). `||` falls back to the earlier state if the row disappeared.
+
+```ruby
+      rescue Kit::Unauthorized => e
+        fail_with(facts(before, Canary::KitAccess.connection_state || before, http_status: e.status))
+```
+
+`rescue Kit::Unauthorized => e` means Kit refused the access token with HTTP 401. It is a fail, and `e.status` (401) goes into the evidence as `http_status`.
+
+```ruby
+      rescue Kit::Error => e
+        error_with(e.class.name, kit_failure(e).merge("step" => @step))
+```
+
+`rescue Kit::Error => e` catches every other Kit error (429, 5xx, timeout, a different shape). They are errors, not fails: the check could not judge. `kit_failure(e)` from `Base` gives a fixed reason with no Kit text, and `merge("step" => @step)` adds the stage.
+
+```ruby
+      end
+```
+
+`end` closes `perform`. The method-level `rescue` clauses above belong to it.
+
+```ruby
+      private
+```
+
+`private` makes every method below it callable only from inside the class.
+
+```ruby
+      def judge(before, http_status, account)
+        after = Canary::KitAccess.connection_state || before
+        evidence = facts(before, after, http_status: http_status, on_trial: account.dig("account", "plan", "on_trial"))
+        changed = !@last_known.nil? && !after[:refresh_reuse_accepted].nil? && @last_known != after[:refresh_reuse_accepted]
+        changed ? fail_with(evidence) : pass(evidence)
+      end
+```
+
+`judge` takes the connection state again with `connection_state || before`. It builds the evidence and decides whether the reuse flag changed. `changed` is true only when the last known value is not `nil`, the new one is not `nil` and the two differ. Both `nil` checks matter: a flag nobody has measured yet is not a change. `changed ? fail_with(evidence) : pass(evidence)` is a ternary that picks the verdict.
+
+```ruby
+      # The eight facts, always the same keys. refresh_reuse_accepted_before is the value last recorded, not only this
+      # run's own starting value: a refresh by another caller (the milestone detector asks for a fresh token too) can
+      # flip the flag between two hourly runs.
+```
+
+A comment on the evidence. The flag shown as "before" is the last recorded one, not only this run's starting value, because another caller (the milestone detector also asks for a fresh token) can flip it between two hourly runs.
+
+```ruby
+      def facts(before, after, http_status: nil, on_trial: nil)
+        {
+          "http_status" => http_status, "step" => @step, "status" => after[:status], "expires_at" => after[:expires_at].utc.iso8601,
+          "refreshed" => after[:expires_at] > before[:expires_at], "refresh_reuse_accepted_before" => @last_known,
+          "refresh_reuse_accepted_after" => after[:refresh_reuse_accepted], "on_trial" => on_trial
+        }
+      end
+```
+
+`facts` always returns the same eight keys, so the board can rely on them. `"http_status"` and `"on_trial"` are `nil` when unknown. `"expires_at"` is written in UTC as an ISO 8601 string, and `"refreshed"` is true when the expiry moved forward during this run. The reuse flag is shown twice, as it was last recorded and as it is now. The `http_status: nil, on_trial: nil` in the signature are optional keywords with defaults.
+
+```ruby
+      # The flag as the newest finished run saw it (a run that ended in error says nothing), else the stored value now.
+      def last_recorded_flag(before)
+        previous = CheckRun.where(check_id: "token_health").where.not(status: "error").order(ran_at: :desc, id: :desc).first
+        value = previous&.evidence&.dig("refresh_reuse_accepted_after")
+        [ true, false ].include?(value) ? value : before[:refresh_reuse_accepted]
+      end
+```
+
+`last_recorded_flag` finds the newest earlier `token_health` run that did not end in `error` (an error run says nothing about the flag) with `where(...).where.not(status: "error").order(ran_at: :desc, id: :desc).first`. It reads its stored `refresh_reuse_accepted_after`. `previous&.evidence&.dig(...)` uses the safe-navigation operator `&.`, which gives `nil` instead of an error when there is no earlier run. If the value is a real boolean it is used; otherwise the stored value from this run's own start is the starting point. `[ true, false ].include?(value)` is a way to test "is a boolean" because `nil` is neither.
 
 ```ruby
     end
@@ -779,7 +1532,7 @@ A comment. Until Part B, the class inherits `Base#perform`, which raises `NotBui
 end
 ```
 
-The `end`s close the class and the two modules.
+The `end`s close the method, the class and the two modules.
 
 ### src/app/services/canary/checks/rate_budget.rb
 <!-- sha: 883c3fe19a58 -->
@@ -1302,7 +2055,7 @@ end
 The `end`s close the module and the namespace.
 
 ### src/app/services/canary/kit_access.rb
-<!-- sha: 16fce92029f9 -->
+<!-- sha: 588a4dcaf020 -->
 
 The one place the checks get a Kit client and the connection state. Slice 4 Part A runs before Slice 2 stores a Kit connection, so there is nothing to build a client from yet. Slice 2 changes only this file.
 
@@ -1324,28 +2077,39 @@ The one place checks get a Kit client and the connection state. Slice 2 filled i
     # A client holding a fresh access token. Kit::TokenManager refreshes first when fewer than 24 hours are left, and
     # raises Kit::NotConnected or Kit::ConnectionLost when there is nothing to refresh.
     def self.client
-      Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
+      client_for(Kit::TokenManager.fresh_token)
     end
 ```
 
-A client built from `Kit::TokenManager.fresh_token`, which refreshes first when fewer than 24 hours are left and raises `NotConnected` or `ConnectionLost` with no Kit call when there is nothing to use.
+A client built from `Kit::TokenManager.fresh_token`, which refreshes first when fewer than 24 hours are left and raises `NotConnected` or `ConnectionLost` with no Kit call when there is nothing to use. It now goes through `client_for` (next) so there is one place that builds a client.
 
 ```ruby
-    # What the board and the checks may know about the connection: four facts, never a token. nil when there is none.
+    # A client for a token the caller already has. token_health asks the token manager itself (it must time the step and
+    # tell a refresh failure from an account failure), so it builds its client here and never names Kit::Client.
+    def self.client_for(token)
+      Kit::Client.new(access_token: token)
+    end
+```
+
+New in Slice 3. `token_health` has to ask for the token itself, so it can tell a failure of the refresh step from a failure of the account call and time them apart. It then needs a client for that token, and `client_for` builds one. This keeps the name `Kit::Client` out of the check, which the boundary spec requires.
+
+```ruby
+    # What the board and the checks may know about the connection: five facts, never a token. nil when there is none.
+    # id is the row's id in the kit database: Milestone rows carry it, and no foreign key can join the two files.
     def self.connection_state
       connection = KitConnection.current
       return nil unless connection
 
       {
         status: connection.status, expires_at: connection.expires_at,
-        refresh_reuse_accepted: connection.refresh_reuse_accepted, baseline_total: connection.baseline_total
+        refresh_reuse_accepted: connection.refresh_reuse_accepted, baseline_total: connection.baseline_total, id: connection.id
       }
     end
   end
 end
 ```
 
-Four facts from the current row (status, expiry, reuse flag, baseline) or `nil`. Never a token.
+Five facts from the current row (status, expiry, reuse flag, baseline and, new in Slice 3, its `id`) or `nil`. Never a token. The `id` is there because a `Milestone` row stores the connection's id as a plain number: the connection lives in another SQLite file, so Rails cannot join the two, and the milestone check matches them by this value.
 
 ### src/app/services/canary/manifest.rb
 <!-- sha: 49f708b4bd57 -->
@@ -1704,7 +2468,7 @@ end
 The `end`s close `Validation`, `Manifest` and the module.
 
 ### src/app/services/canary/note_templates.rb
-<!-- sha: c4491de86eca -->
+<!-- sha: c1084e0c41c3 -->
 
 Builds the public title and note of an incident from the failing `CheckRun`. The frame is fixed and only the summary changes per check. No language model and no network: plain string templates.
 
@@ -1748,12 +2512,14 @@ A comment. The summaries read ids, statuses and paths from the evidence, never a
       when "webhook_round_trip" then round_trip_title(evidence)
       when "signature_replay" then "Webhook signature check answered the wrong status"
       when "rate_budget" then "Kit call rate is too high"
+      when "token_health" then token_health_title(evidence)
+      when "milestone_correctness" then milestone_title(evidence)
       else "#{check_run.check_id} failed"
       end
     end
 ```
 
-`title` returns a short title. An error run is `<check> could not run`. Otherwise `case` chooses by check id, and an unknown check gets a plain default. `to_sentence` joins a list as `a, b and c`.
+`title` returns a short title. An error run is `<check> could not run`. Otherwise `case` chooses by check id, and an unknown check gets a plain default. Slice 3 adds the last two checks: `token_health` and `milestone_correctness` each hand the evidence to a helper below that picks the wording. `to_sentence` joins a list as `a, b and c`.
 
 ```ruby
     def self.summary(check_run)
@@ -1765,13 +2531,15 @@ A comment. The summaries read ids, statuses and paths from the evidence, never a
       when "webhook_round_trip" then round_trip_summary(evidence)
       when "signature_replay" then replay_summary(evidence)
       when "rate_budget" then "peak #{evidence['peak_per_minute']} Kit calls in one minute, limit 300"
+      when "token_health" then token_health_summary(evidence)
+      when "milestone_correctness" then milestone_summary(evidence)
       else "the #{check_run.check_id} check reported #{check_run.status}"
       end
     end
     private_class_method :summary
 ```
 
-`summary` is the sentence that fills the frame. An error run says which class failed (`unknown error` if none). The other checks have their own sentence. `private_class_method` hides each helper.
+`summary` is the sentence that fills the frame. An error run says which class failed (`unknown error` if none). The other checks have their own sentence, and Slice 3 adds one each for `token_health` and `milestone_correctness`. `private_class_method` hides each helper.
 
 ```ruby
     def self.drifted_ids(evidence)
@@ -1821,6 +2589,100 @@ A comment. The summaries read ids, statuses and paths from the evidence, never a
 ```
 
 `round_trip_summary` does the same for the sentence.
+
+```ruby
+    # token_health: a lost login first, then a 401 (whose step says who refused: the token URL at "refresh", the account
+    # call at "account"), otherwise the reuse rule changed.
+    def self.token_health_title(evidence)
+      return "Kit connection lost" if evidence["status"] == "lost"
+      return "Kit refused the client credentials or the refresh token" if refresh_refused?(evidence)
+      return "Kit refused the access token" if evidence["http_status"] == 401
+
+      "Kit's refresh token rules changed"
+    end
+    private_class_method :token_health_title
+```
+
+`token_health_title` reads the evidence the check stored and picks one of four titles. The order of the `return ... if` lines is the order of priority: a lost connection first, then a 401 at the refresh step, then a 401 at the account call, and anything else must be the reuse rule. The two 401 lines are split because the check records which step failed. At the `refresh` step the answer came from Kit's token URL, so Kit refused our client credentials or the refresh token. Only at the `account` step did Kit refuse the access token itself. Before this change both were titled as a refused access token, which named the wrong fault in public text. `evidence["status"] == "lost"` compares the stored connection status with a string. A line starting with `return ... if` is a guard clause: it ends the method early. The last line is the value of the method (Ruby returns the last expression).
+
+```ruby
+    def self.token_health_summary(evidence)
+      return "Kit refused the stored login and it needs to be connected again" if evidence["status"] == "lost"
+      return "Kit refused the client credentials or the refresh token with HTTP 401" if refresh_refused?(evidence)
+      return "Kit refused the access token with HTTP 401" if evidence["http_status"] == 401
+
+      before = reuse_word(evidence["refresh_reuse_accepted_before"])
+      after = reuse_word(evidence["refresh_reuse_accepted_after"])
+      "Kit's refresh token reuse changed from #{before} to #{after}, probably Kit's change"
+    end
+    private_class_method :token_health_summary
+
+    def self.refresh_refused?(evidence) = evidence["http_status"] == 401 && evidence["step"] == "refresh"
+    private_class_method :refresh_refused?
+
+    def self.reuse_word(accepted) = accepted ? "accepted" : "refused"
+    private_class_method :reuse_word
+```
+
+The same four cases as sentences. `refresh_refused?` is the one test for the refresh-step 401, so the title and the sentence cannot disagree. It is true only when the status is 401 and the stored step is `"refresh"`; `&&` means both must hold. For the reuse change the text is built from the two stored booleans, so it reads "from accepted to refused" or the other way round, never a fixed direction. `reuse_word` is an endless method (`def name(args) = expression`, Ruby 3.0 and later) that turns `true` into `accepted` and `false` into `refused` with a ternary `? :`. The sentence names Kit as the likely cause because nothing on our side changes that rule.
+
+```ruby
+    # milestone_correctness: the smallest threshold is in the title, every one is in the summary.
+    def self.overdue_rows(evidence) = Array(evidence["overdue"]).sort_by { |row| row["threshold"] }
+    private_class_method :overdue_rows
+
+    def self.missing_thresholds(evidence) = Array(evidence["missing"]).sort
+    private_class_method :missing_thresholds
+```
+
+Two small readers for the milestone evidence. `Array(x)` turns `nil` into `[]` and leaves an array alone, so a missing key does not break the text. `sort_by { |row| row["threshold"] }` orders the overdue rows by threshold, smallest first, so the title always names the smallest one however the evidence was stored.
+
+```ruby
+    def self.milestone_title(evidence)
+      overdue = overdue_rows(evidence)
+      return "Milestone #{overdue.first['threshold']} is not tagged" if overdue.any?
+      return "Milestone #{missing_thresholds(evidence).first} has no record" if missing_thresholds(evidence).any?
+
+      "milestone_correctness failed"
+    end
+    private_class_method :milestone_title
+```
+
+The title names the smallest milestone with a problem. An overdue (untagged) row comes first, then a missing row, and the last line is a plain default for evidence that has neither. `overdue.first['threshold']` takes the first row of the sorted list and reads its threshold. `any?` is true when the list is not empty.
+
+```ruby
+    def self.milestone_summary(evidence)
+      parts = []
+      parts << overdue_sentence(evidence) if overdue_rows(evidence).any?
+      parts << missing_sentence(evidence) if missing_thresholds(evidence).any?
+      parts.join("; ").presence || "milestone_correctness reported a problem"
+    end
+    private_class_method :milestone_summary
+```
+
+The summary collects up to two sentences. `parts << x` appends to an array. `parts.join("; ")` glues them with a semicolon when both rules failed. `.presence` is an Active Support method that gives `nil` for an empty string, so `||` then falls back to a plain sentence.
+
+```ruby
+    def self.overdue_sentence(evidence)
+      overdue_rows(evidence).map do |row|
+        "milestone #{row['threshold']} was reached #{row['age_minutes']} #{'minute'.pluralize(row['age_minutes'])} ago and has no tag yet"
+      end.to_sentence
+    end
+    private_class_method :overdue_sentence
+```
+
+One clause per overdue row, joined with `to_sentence` ("a, b and c"). `'minute'.pluralize(n)` is an Active Support method that gives `minute` for 1 and `minutes` otherwise. It reads thresholds and whole-number ages only, never an id or a name.
+
+```ruby
+    def self.missing_sentence(evidence)
+      missing = missing_thresholds(evidence)
+      list = missing.one? ? "milestone #{missing.first} was" : "milestones #{missing.to_sentence} were"
+      "Kit reports #{evidence['total_count']} subscribers but #{list} never recorded"
+    end
+    private_class_method :missing_sentence
+```
+
+The sentence for rule 2. `missing.one?` is true when the list has exactly one item, and the verb is chosen to match (`was` or `were`). The total comes from the evidence, so the owner sees Kit's number and the thresholds it should have produced.
 
 ```ruby
     def self.replay_summary(evidence)

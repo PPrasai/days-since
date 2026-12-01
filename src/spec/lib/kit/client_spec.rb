@@ -147,7 +147,9 @@ RSpec.describe Kit::Client do
         subscribers: [ :get, "https://api.kit.com/v4/subscribers", -> { client.subscribers }, "subscribers_list" ],
         tags: [ :get, "https://api.kit.com/v4/tags", -> { client.tags }, "tags_list" ],
         webhook_endpoints: [ :get, "https://api.kit.com/v4/webhook_endpoints", -> { client.webhook_endpoints }, "webhook_endpoints_list" ],
-        create_subscriber: [ :post, "https://api.kit.com/v4/subscribers", -> { client.create_subscriber(email: "x@example.com", first_name: "Canary") }, "subscribers_create" ]
+        create_subscriber: [ :post, "https://api.kit.com/v4/subscribers", -> { client.create_subscriber(email: "x@example.com", first_name: "Canary") }, "subscribers_create" ],
+        create_tag: [ :post, "https://api.kit.com/v4/tags", -> { client.create_tag(name: "milestone-reader") }, "tags_create" ],
+        tag_subscriber: [ :post, "https://api.kit.com/v4/tags/26586596/subscribers/4412185600", -> { client.tag_subscriber(tag_id: 26_586_596, subscriber_id: 4_412_185_600) }, "tags_tag_subscriber" ]
       }
     end
 
@@ -206,7 +208,9 @@ RSpec.describe Kit::Client do
         subscribers: ->(b) { b.delete("pagination") },
         tags: ->(b) { b["tags"].first.delete("name") },
         webhook_endpoints: ->(b) { b["webhook_endpoints"] = [ { "id" => 1, "url" => "u", "events" => [] } ] },
-        create_subscriber: ->(b) { b["subscriber"].delete("state") }
+        create_subscriber: ->(b) { b["subscriber"].delete("state") },
+        create_tag: ->(b) { b.delete("tag") },
+        tag_subscriber: ->(b) { b["subscriber"]["id"] = b["subscriber"]["id"].to_s }
       }
       specs.each do |name, (verb, url, call, fixture)|
         body = kit_body(fixture).deep_dup
@@ -257,6 +261,51 @@ RSpec.describe Kit::Client do
 
         expect(Kit::RateCounter.counts_for_last_hour.values.sum).to eq(3)
       end
+    end
+  end
+
+  # Slice 3 (CAP-004): the two calls that tag a subscriber. The 401, 422, 429, 503, timeout, refused and drift cells of
+  # both are in the "canary methods" tables above (create_tag and tag_subscriber are rows there). The 422 has no real
+  # capture for tags, so those cells use the subscribers_create.422 fixture: built, no real capture.
+  describe "tag methods (Slice 3)" do
+    it "sends POST /v4/tags with the JSON name and the Bearer token, and returns the tags_create body" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags")
+        .with(body: { "name" => "milestone-reader" }.to_json, headers: { "Authorization" => "Bearer #{token}", "Content-Type" => "application/json" })
+        .to_return(status: 201, body: kit_body("tags_create").to_json)
+
+      expect(client.create_tag(name: "milestone-reader")).to eq(kit_body("tags_create"))
+      expect(stub).to have_been_requested.once
+    end
+
+    it "sends POST /v4/tags/26586596/subscribers/4412185600 with an empty JSON body and returns the tags_tag_subscriber body" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags/26586596/subscribers/4412185600")
+        .with(body: "{}", headers: { "Authorization" => "Bearer #{token}" })
+        .to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+
+      expect(client.tag_subscriber(tag_id: 26_586_596, subscriber_id: 4_412_185_600)).to eq(kit_body("tags_tag_subscriber"))
+      expect(stub).to have_been_requested.once
+    end
+
+    it "refuses a tag id or subscriber id that is not an integer before anything is sent (path injection guard)" do
+      [ "1/../x", "12abc", "", nil, "1\n/x", 1.5 ].each do |bad|
+        expect { client.tag_subscriber(tag_id: bad, subscriber_id: 1) }.to raise_error(ArgumentError), "tag_id #{bad.inspect}"
+        expect { client.tag_subscriber(tag_id: 1, subscriber_id: bad) }.to raise_error(ArgumentError), "subscriber_id #{bad.inspect}"
+      end
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+
+    it "accepts the ids as numeric strings, the way a job argument may arrive" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags/7/subscribers/9").to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+
+      client.tag_subscriber(tag_id: "7", subscriber_id: "9")
+
+      expect(stub).to have_been_requested.once
+    end
+
+    it "accepts a 200 from create_tag too, because the answer for an existing name is not captured" do
+      stub_request(:post, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_create").to_json)
+
+      expect(client.create_tag(name: "milestone-reader").dig("tag", "id")).to eq(26_586_596)
     end
   end
 

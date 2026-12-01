@@ -1,0 +1,17 @@
+Run options: include {full_description: /invalid_grant/}
+
+Kit::TokenManager
+  the refresh reuse probe (CON-001 section 1.2, DIS-001)
+    keeps the first pair and records refresh reuse refused when the probe answers invalid_grant, without marking the connection lost
+  invalid_grant on the real refresh (I-07, AC-012)
+    invalid_grant raises Kit::InvalidGrant, leaves the connection lost after the call returns, keeps both tokens, and sends exactly one request
+    invalid_grant makes fresh_token and refresh! raise Kit::ConnectionLost with no Kit call until the owner connects again
+    invalid_grant on a token that is not due yet is not seen: nothing is sent, so nothing is lost
+  invalid_grant seen by token_health (AC-012, T6)
+    invalid_grant makes two token_health runs fail with one open incident, status lost in the evidence, and no token stored anywhere
+  connect_from_env!(refresh_token:)
+    creates no row when the refresh token is dead (invalid_grant)
+
+Finished in 1.57 seconds (files took 25.28 seconds to load)
+6 examples, 0 failures
+

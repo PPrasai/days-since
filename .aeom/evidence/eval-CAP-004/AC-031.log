@@ -1,0 +1,9 @@
+Run options: exclude {live: true}
+
+Milestone flow (AC-031)
+  records milestone 100 with its time, creates the milestone-reader tag once and tags the delivery's subscriber, and does nothing more when the delivery repeats
+  records no milestone and makes no tag call when the baseline is already 100
+
+Finished in 1.88 seconds (files took 25.13 seconds to load)
+2 examples, 0 failures
+

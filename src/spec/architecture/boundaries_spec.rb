@@ -66,6 +66,21 @@ RSpec.describe "Architecture boundaries" do
     end
   end
 
+  it "catches a Milestones:: file that names Faraday or api.kit.com (Milestones go through Kit::Client only)" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "services/milestones"))
+      File.write(File.join(dir, "services/milestones/detector.rb"), "Faraday.get('https://api.kit.com/v4/tags')
+")
+      File.write(File.join(dir, "services/milestones/tagger.rb"), "client.tag_subscriber(tag_id: 1, subscriber_id: 2)
+") # fine
+
+      expect(violations_under(dir)).to contain_exactly(
+        "app/services/milestones/detector.rb: names api.kit.com",
+        "app/services/milestones/detector.rb: names Faraday"
+      )
+    end
+  end
+
   # Layering (AS section 3): the webhook path makes no Kit call, and models never call services.
   # Returns "path: rule" strings for the files under app_dir that break either rule.
   def layering_violations_under(app_dir)

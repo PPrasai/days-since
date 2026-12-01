@@ -59,7 +59,25 @@ module Kit
       post("/v4/subscribers", { email_address: email, first_name: first_name }, ResponseShapes::SUBSCRIBERS_CREATE)
     end
 
+    # POST /v4/tags (endpoint id kit.tags.create). Kit answers 201 with the new tag. Whether it answers 200 or 422 for a
+    # name that already exists is not captured, so callers accept any 2xx and handle 422 (Milestones::Tagger).
+    def create_tag(name:)
+      post("/v4/tags", { name: name }, ResponseShapes::TAGS_CREATE)
+    end
+
+    # POST /v4/tags/{tag_id}/subscribers/{subscriber_id} (endpoint id kit.tags.tag_subscriber), empty JSON body. Both ids
+    # become integers before they enter the path, so a value like "1/../x" is refused here and nothing is sent.
+    def tag_subscriber(tag_id:, subscriber_id:)
+      post("/v4/tags/#{path_id(tag_id)}/subscribers/#{path_id(subscriber_id)}", {}, ResponseShapes::TAGS_TAG_SUBSCRIBER)
+    end
+
     private
+
+    # Integer(text, 10) accepts digits only (no 0x, no spaces inside). It raises ArgumentError for anything else, and
+    # to_s turns nil and floats into text that fails the same way. The result is an Integer, so it cannot carry a slash.
+    def path_id(value)
+      Integer(value.to_s, 10)
+    end
 
     def get(path, shape, params: {})
       call(shape) { connection.get(path, params) }

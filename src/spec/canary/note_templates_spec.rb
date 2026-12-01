@@ -24,7 +24,11 @@ RSpec.describe Canary::NoteTemplates do
       "webhook_round_trip (422)" => [ "fail", { "failure" => "rejected", "http_status" => 422 } ],
       "signature_replay" => [ "fail", { "probes" => [ { "name" => "forged", "status" => 200 }, { "name" => "stale", "status" => 401 }, { "name" => "replayed", "status" => 401 }, { "name" => "fresh", "status" => 200 } ] } ],
       "rate_budget" => [ "fail", { "peak_per_minute" => 312 } ],
-      "token_health" => [ "fail", {} ],
+      "token_health (lost)" => [ "fail", { "http_status" => nil, "step" => "refresh", "status" => "lost" } ],
+      "token_health (401)" => [ "fail", { "http_status" => 401, "step" => "account", "status" => "active" } ],
+      "token_health (flag)" => [ "fail", { "http_status" => 200, "step" => "account", "refresh_reuse_accepted_before" => true, "refresh_reuse_accepted_after" => false } ],
+      "milestone_correctness (overdue)" => [ "fail", { "overdue" => [ { "threshold" => 1000, "age_minutes" => 40 }, { "threshold" => 100, "age_minutes" => 25 } ], "missing" => [] } ],
+      "milestone_correctness (missing)" => [ "fail", { "overdue" => [], "missing" => [ 1000, 1337 ], "total_count" => 1500 } ],
       "contract_drift (error)" => [ "error", { "error_class" => "Kit::RateLimited" } ]
     }
   end
@@ -63,8 +67,38 @@ RSpec.describe Canary::NoteTemplates do
     expect(note).not_to include("secret stuff")
   end
 
-  it "falls back to a plain summary for a check this slice has no template for (Part B checks)" do
-    expect(described_class.note(run("token_health", "fail", {}))).to include("the token_health check reported fail")
+  it "falls back to a plain summary for a check id that has no template" do
+    expect(described_class.note(run("some_other_check", "fail", {}))).to include("the some_other_check check reported fail")
+  end
+
+  # Part B (AC-032 needs the threshold in the title and the note). The smallest threshold is in the title; the summary
+  # lists all of them. The wording is public text, so it is pinned here.
+  # Review M5: a 401 at the refresh step comes from the token URL, so Kit refused the client credentials or the refresh
+  # token, not the access token. The public text must not name the wrong fault.
+  it "words a token_health 401 at the refresh step as a refusal of the client credentials or refresh token" do
+    refresh = run("token_health", "fail", { "http_status" => 401, "step" => "refresh", "status" => "active" })
+
+    expect(described_class.title(refresh)).to eq("Kit refused the client credentials or the refresh token")
+    expect(described_class.note(refresh)).to include("Kit refused the client credentials or the refresh token with HTTP 401")
+    expect(described_class.note(refresh)).not_to include("access token")
+  end
+
+  it "words the token_health and milestone_correctness incidents the way the sprint review fixed them" do
+    lost = described_class.note(run("token_health", "fail", cases["token_health (lost)"].last))
+    flag = described_class.note(run("token_health", "fail", cases["token_health (flag)"].last))
+    overdue = run("milestone_correctness", "fail", cases["milestone_correctness (overdue)"].last)
+    missing = run("milestone_correctness", "fail", cases["milestone_correctness (missing)"].last)
+
+    expect(described_class.title(run("token_health", "fail", cases["token_health (lost)"].last))).to eq("Kit connection lost")
+    expect(lost).to include("Kit refused the stored login and it needs to be connected again")
+    expect(described_class.title(run("token_health", "fail", cases["token_health (401)"].last))).to eq("Kit refused the access token")
+    expect(described_class.note(run("token_health", "fail", cases["token_health (401)"].last))).to include("Kit refused the access token with HTTP 401")
+    expect(described_class.title(run("token_health", "fail", cases["token_health (flag)"].last))).to eq("Kit's refresh token rules changed")
+    expect(flag).to include("Kit's refresh token reuse changed from accepted to refused, probably Kit's change")
+    expect(described_class.title(overdue)).to eq("Milestone 100 is not tagged")
+    expect(described_class.note(overdue)).to include("milestone 100 was reached 25 minutes ago and has no tag yet and milestone 1000 was reached 40 minutes ago and has no tag yet")
+    expect(described_class.title(missing)).to eq("Milestone 1000 has no record")
+    expect(described_class.note(missing)).to include("Kit reports 1500 subscribers but milestones 1000 and 1337 were never recorded")
   end
 
   it "gives a short human title for each case, never empty and never an email" do

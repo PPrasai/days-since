@@ -193,6 +193,40 @@ RSpec.describe Kit::TokenManager do
     end
   end
 
+  # AC-012, the incident half (T6): once the connection is lost, token_health fails every hour and opens ONE incident.
+  # The description says invalid_grant on purpose, because the acceptance step selects examples with -e invalid_grant.
+  describe "invalid_grant seen by token_health (AC-012, T6)" do
+    it "invalid_grant makes two token_health runs fail with one open incident, status lost in the evidence, and no token stored anywhere" do
+      make_connection(expires_at: now + 2.hours)
+      stub_token_url(invalid_grant_response)
+
+      2.times { RunCheckJob.perform_now("token_health") }
+
+      expect(CheckRun.where(check_id: "token_health").pluck(:status)).to eq(%w[fail fail])
+      incident = Incident.open_now.sole
+      expect(incident.check_id).to eq("token_health")
+      expect(CheckRun.first.evidence).to include("status" => "lost")
+      stored = [ CheckRun.pluck(:evidence), Incident.pluck(:title, :note, :evidence) ].to_json
+      expect(stored).not_to include(*KitOauthHelpers::FAKE_VALUES, "provided authorization grant")
+    end
+  end
+
+  # AC-013 (CAP-002 review resolution 19): the check may cause a refresh only through fresh_token, which refreshes when
+  # fewer than 24 hours are left. It must never call refresh!, which spends the token whether or not it is due.
+  describe "who may refresh (AC-013)" do
+    it "token_health calls fresh_token and never refresh!" do
+      make_connection(expires_at: now + 30.hours)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+      allow(described_class).to receive(:fresh_token).and_call_original
+      allow(described_class).to receive(:refresh!).and_call_original
+
+      RunCheckJob.perform_now("token_health")
+
+      expect(described_class).to have_received(:fresh_token).once
+      expect(described_class).not_to have_received(:refresh!)
+    end
+  end
+
   describe "other refresh failures leave the stored pair and the status alone" do
     let!(:row) { make_connection(expires_at: now + 2.hours) }
 

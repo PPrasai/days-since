@@ -1,0 +1,11 @@
+Run options:
+  include {property: true}
+  exclude {live: true}
+
+Kit::TokenManager
+  AC-013: the refresh rule holds for every expiry (property)
+    calls Kit if and only if fewer than 24 hours are left, and stores now plus the expires_in Kit sent
+
+Finished in 9.14 seconds (files took 25.23 seconds to load)
+1 example, 0 failures
+

@@ -74,8 +74,11 @@ RSpec.describe RunCheckJob do
     expect(CheckRun.count).to eq(0)
   end
 
-  it "records a check that is not built yet (Part B) as an error naming NotBuilt" do
-    run = described_class.perform_now("token_health")
+  it "records a check class that defines no perform (Base#perform raises NotBuilt) as an error naming NotBuilt" do
+    stub_const("SpecChecks::Subject", Class.new(Canary::Checks::Base))
+    allow(Canary::Manifest).to receive(:check).with("spec_check").and_return(manifest_check)
+
+    run = described_class.perform_now("spec_check")
 
     expect(run.status).to eq("error")
     expect(run.evidence["error_class"]).to eq("Canary::Checks::Base::NotBuilt")

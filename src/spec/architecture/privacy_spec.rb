@@ -159,4 +159,34 @@ RSpec.describe "Privacy (QA-07)", type: :request do
       expect(JSON.parse(json).fetch("incidents").flat_map(&:keys)).not_to include("evidence")
     end
   end
+
+  # Slice 3 and Part B (P1): the milestones table and the two new checks keep ids, thresholds and times only.
+  describe "what milestones and the two Part B checks store (QA-07)" do
+    include_context "fake kit env"
+
+    it "gives the milestones table no personal column, and only the columns the migration made" do
+      columns = ActiveRecord::Base.connection.columns("milestones").map(&:name)
+
+      expect(columns.select { |name| forbidden_column?(name) }).to eq([])
+      expect(columns).to match_array(%w[id kit_connection_id threshold kit_subscriber_id tagged_at created_at updated_at])
+    end
+
+    it "stores no email, token or Kit wording from a failing token_health or milestone_correctness run, in CheckRun, Incident or the log" do
+      connection = milestone_connection(baseline: 98)
+      echo = { errors: [ "Kit-said-LEAKWORD owner@example.org token tok-fake-0001" ] }.to_json
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 401, body: echo)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 503, body: echo)
+      Milestone.create!(kit_connection_id: connection.id, threshold: 100, kit_subscriber_id: 4_412_185_600, created_at: 30.minutes.ago)
+
+      log = captured_log do
+        RunCheckJob.perform_now("token_health")
+        RunCheckJob.perform_now("milestone_correctness")
+      end
+
+      stored = [ CheckRun.all.map { |r| [ r.evidence, r.status ] }, Incident.all.map { |i| [ i.evidence, i.note, i.title ] }, log ].to_json
+      expect(CheckRun.pluck(:check_id, :status)).to contain_exactly([ "token_health", "fail" ], [ "milestone_correctness", "fail" ])
+      [ "owner@example.org", "tok-fake-0001", "LEAKWORD", "access-old", "4412185600" ].each { |needle| expect(stored).not_to include(needle), needle }
+      expect(emails_in(stored)).to eq([])
+    end
+  end
 end

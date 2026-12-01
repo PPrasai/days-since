@@ -1,0 +1,40 @@
+Run options: exclude {live: true}
+
+Error states of the canary checks
+  contract_drift
+    records 429 without Retry-After on one endpoint as an error, with a CheckRun and one incident
+    records 429 with Retry-After on one endpoint as an error, with a CheckRun and one incident
+    records 503 on one endpoint as an error, with a CheckRun and one incident
+    records timeout on one endpoint as an error, with a CheckRun and one incident
+    makes one request per endpoint on a 503 and does not retry (resolution 6)
+    does not wait for Retry-After, so a 429 with a long Retry-After ends the run quickly
+  token_health
+    records 429 without Retry-After on GET /v4/account as an error, with a CheckRun and one incident
+    records 429 with Retry-After on GET /v4/account as an error, with a CheckRun and one incident
+    records 503 on GET /v4/account as an error, with a CheckRun and one incident
+    records timeout on GET /v4/account as an error, with a CheckRun and one incident
+  webhook_round_trip
+    records 429 without Retry-After on the endpoint list as an error
+    records 429 without Retry-After on the subscriber create as an error
+    records 429 with Retry-After on the endpoint list as an error
+    records 429 with Retry-After on the subscriber create as an error
+    records 503 on the endpoint list as an error
+    records 503 on the subscriber create as an error
+    records timeout on the endpoint list as an error
+    records timeout on the subscriber create as an error
+    makes one request on a 503 of the endpoint list and does not retry
+    makes a 422 on the create a fail with a reason code and no Kit message, one incident
+  on the public board
+    shows error for contract_drift and for webhook_round_trip after 429 without Retry-After, on the page and in the JSON, and not run yet for the rest
+    shows error for contract_drift and for webhook_round_trip after 429 with Retry-After, on the page and in the JSON, and not run yet for the rest
+    shows error for contract_drift and for webhook_round_trip after 503, on the page and in the JSON, and not run yet for the rest
+    shows error for contract_drift and for webhook_round_trip after timeout, on the page and in the JSON, and not run yet for the rest
+    shows error for token_health after a 429 on GET /v4/account, on the page and in the JSON
+  across every cell
+    never gives a pass, never a missing CheckRun, and never a second incident for a repeated error
+    keeps only the status, our own class name and a short reason: no header, token, Kit message or body
+    records token_health with no Kit connection as an error, not a pass, with the reason not_connected
+
+Finished in 3.86 seconds (files took 25.6 seconds to load)
+28 examples, 0 failures
+

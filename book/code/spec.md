@@ -3,7 +3,7 @@
 The RSpec tests. See the [Rails chapter](../02-rails.md) for how RSpec works.
 
 ### src/spec/architecture/boundaries_spec.rb
-<!-- sha: 5ee112aec159 -->
+<!-- sha: 65f83743502c -->
 
 The layering rules from AS section 3 and the "must not" list in SPEC section 6, as a test. It reads files as plain text on purpose, so the check does not depend on the code it guards. This covers invariant I-09.
 
@@ -503,6 +503,744 @@ end
 
 Slice 2. Makes a temporary tree with a controller that redirects to `app.kit.com` with `allow_other_host`, another controller with `allow_other_host`, a model naming `Kit::TokenManager`, an allowed `app.kit.com` in the Kit library folder, and a service naming Faraday, `api.kit.com` and `app.kit.com`. The Slice 2 scan must list exactly the three real violations, the `allow_other_host` scan must list the two controllers, and the older scan must also report the service for Faraday and `api.kit.com`.
 
+**Slice 3 addition.** One example was added after the example that seeds a webhook file with Faraday. It proves the same scanner catches the new `Milestones` folder.
+
+```ruby
+  it "catches a Milestones:: file that names Faraday or api.kit.com (Milestones go through Kit::Client only)" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "services/milestones"))
+      File.write(File.join(dir, "services/milestones/detector.rb"), "Faraday.get('https://api.kit.com/v4/tags')\n")
+      File.write(File.join(dir, "services/milestones/tagger.rb"), "client.tag_subscriber(tag_id: 1, subscriber_id: 2)\n") # fine
+
+      expect(violations_under(dir)).to contain_exactly(
+        "app/services/milestones/detector.rb: names api.kit.com",
+        "app/services/milestones/detector.rb: names Faraday"
+      )
+    end
+  end
+```
+
+The milestone code may talk to Kit only through `Kit::Client`. The example builds a temporary folder with `Dir.mktmpdir` (Ruby deletes it afterwards) and writes two files in `services/milestones/`. The detector file names `Faraday` and `api.kit.com`, which is forbidden. The tagger file only calls `client.tag_subscriber`, which is fine. `violations_under` must report exactly the two problems of the first file and nothing for the second. `contain_exactly` ignores order but not extra or missing items, so a scanner that stopped looking at the new folder would fail here. `File.write` writes a file in one call, and `FileUtils.mkdir_p` makes the folder and any missing parents.
+
+### src/spec/canary/checks/milestone_correctness_spec.rb
+<!-- sha: 4a4bd82e2ed9 -->
+
+Specs for the `milestone_correctness` check (AC-032, second half). Kit is faked with WebMock, the connection has 30 hours left so no refresh happens, and the clock is frozen so row ages are exact.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads Rails and the spec setup.
+
+```ruby
+# Slice 4 Part B, AC-032 second half (CON-days-since-003 section 1.1, row milestone_correctness). Two rules:
+#   rule 1 (no Kit call): a Milestone with tagged_at nil and created_at more than 10 minutes ago is a fail;
+#   rule 2 (one Kit call): a manifest threshold m with baseline < m <= Kit's total and no Milestone row is a fail.
+# A fail beats an error. A Kit problem on rule 2 alone is an error (the check could not judge), never a pass.
+# Kit is WebMock only; the connection has 30 hours left, so no token refresh happens.
+RSpec.describe Canary::Checks::MilestoneCorrectness do
+  include_context "fake kit env"
+```
+
+The comment states the two rules and one precedence: a fail beats an error, and a Kit problem on rule 2 alone is an error, never a pass. `fake kit env` provides fake Kit credentials and switches WebMock on.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 2, 10, 0, 0) }
+
+  before { travel_to(now) }
+```
+
+A fixed time, frozen with `travel_to` before each example.
+
+```ruby
+  def run_check = described_class.new(timeout_s: 60).call
+```
+
+`run_check` builds the check with a 60 second timeout and runs it with `.call`.
+
+```ruby
+  def connect_with(baseline, **attributes)
+    KitConnection.delete_all
+    milestone_connection(baseline: baseline, **attributes)
+  end
+```
+
+`connect_with(baseline)` replaces the stored connection with one at that baseline.
+
+```ruby
+  def add_row(connection, threshold, created_ago:, tagged: false)
+    Milestone.create!(kit_connection_id: connection.id, threshold: threshold, kit_subscriber_id: 4_412_185_600,
+                      created_at: now - created_ago, updated_at: now - created_ago, tagged_at: tagged ? now : nil)
+  end
+```
+
+`add_row` creates a `Milestone` for a connection with an age (`created_ago`) and optionally a `tagged_at`. It sets `created_at` and `updated_at` by hand, which Active Record allows on `create!`, so a row can be made to look 25 minutes old. The conditional `tagged ? now : nil` is a ternary.
+
+```ruby
+  describe "a clean state" do
+```
+
+The clean case.
+
+```ruby
+    it "M1 passes with no milestones and a total at or below the baseline, and keeps only whole numbers in the evidence" do
+      connect_with(98)
+      stub_total(98)
+
+      result = run_check
+
+      expect(result.status).to eq("pass")
+      expect(result.evidence).to eq("baseline_total" => 98, "total_count" => 98, "overdue" => [], "missing" => [])
+    end
+  end
+```
+
+M1: baseline 98, total 98, no rows. The check passes, and the evidence is exactly four values, all whole numbers or empty lists. `eq("baseline_total" => 98, ...)` compares the whole hash, so an extra key would fail.
+
+```ruby
+  describe "rule 1: tagged_at empty for more than 10 minutes" do
+    let!(:connection) { connect_with(98) }
+
+    before { stub_total(100) }
+```
+
+Rule 1 examples. `let!(:connection)` makes the connection eagerly, and the `before` stubs a total of 100 so rule 2 has nothing to say.
+
+```ruby
+    it "M2 fails an untagged row older than 10 minutes, naming its threshold and the age in whole minutes" do
+      add_row(connection, 100, created_ago: 10.minutes + 1.second)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence["overdue"]).to eq([ { "threshold" => 100, "age_minutes" => 10 } ])
+      expect(result.evidence["missing"]).to eq([])
+    end
+```
+
+M2: a row 10 minutes and 1 second old is overdue. The check fails, the evidence names threshold 100 and an age of 10 whole minutes, and `missing` is empty.
+
+```ruby
+    it "M2 passes an untagged row that is exactly 10 minutes old, and a tagged row of any age, and ignores another connection's rows" do
+      add_row(connection, 100, created_ago: 10.minutes)
+      Milestone.create!(kit_connection_id: connection.id + 99, threshold: 1000, kit_subscriber_id: 1, created_at: now - 3.hours, updated_at: now)
+
+      expect(run_check.status).to eq("pass")
+
+      Milestone.where(kit_connection_id: connection.id).update_all(created_at: now - 3.hours, tagged_at: now - 2.hours)
+      expect(run_check.status).to eq("pass")
+    end
+```
+
+The boundary: exactly 10 minutes is not overdue, a row of another connection is ignored (its connection id is `connection.id + 99`), and a tagged row of any age is fine. `update_all` changes rows without callbacks.
+
+```ruby
+    it "M2 lists several overdue thresholds in ascending order, with no subscriber id in the evidence" do
+      add_row(connection, 1000, created_ago: 40.minutes)
+      add_row(connection, 100, created_ago: 25.minutes)
+
+      result = run_check
+
+      expect(result.evidence["overdue"]).to eq([ { "threshold" => 100, "age_minutes" => 25 }, { "threshold" => 1000, "age_minutes" => 40 } ])
+      expect(result.evidence.to_json).not_to include("4412185600", "kit_subscriber_id")
+    end
+```
+
+Two overdue rows are listed smallest threshold first, each with its own age. The JSON of the evidence must not include the subscriber id or the column name, so nothing identifying leaks.
+
+```ruby
+    it "M2 stays a fail, not an error, when rule 1 failed and the Kit call then answers 503" do
+      add_row(connection, 100, created_ago: 30.minutes)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 503, body: "")
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence["overdue"]).to eq([ { "threshold" => 100, "age_minutes" => 30 } ])
+    end
+  end
+```
+
+A fail beats an error: rule 1 failed, then the Kit read answers 503. The result is still a fail, and the overdue row is in the evidence.
+
+```ruby
+  describe "rule 2: a threshold passed with no row" do
+```
+
+Rule 2 examples.
+
+```ruby
+    it "M3 fails with missing [100] for baseline 98, total 100 and no row, and passes once the row is there" do
+      connection = connect_with(98)
+      stub_total(100)
+
+      result = run_check
+      expect(result).to have_attributes(status: "fail")
+      expect(result.evidence).to include("missing" => [ 100 ], "total_count" => 100, "baseline_total" => 98)
+
+      add_row(connection, 100, created_ago: 1.minute, tagged: true)
+      expect(run_check.status).to eq("pass")
+    end
+```
+
+M3: baseline 98, total 100, no row is a fail with `missing` `[100]` and the numbers in the evidence. After a tagged row is added the same check passes.
+
+```ruby
+    it "M3 passes when the baseline equals the total (nothing was passed since connecting)" do
+      connect_with(100)
+      stub_total(100)
+
+      expect(run_check.status).to eq("pass")
+    end
+```
+
+A baseline equal to the total means nothing passed a threshold since connecting, so no row is needed.
+
+```ruby
+    it "M3 names every missing threshold in ascending order: baseline 0, total 1500, only 100 recorded gives [1000, 1337]" do
+      connection = connect_with(0)
+      add_row(connection, 100, created_ago: 1.hour, tagged: true)
+      stub_total(1500)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence["missing"]).to eq([ 1000, 1337 ])
+    end
+```
+
+Baseline 0, total 1500 and only 100 recorded: `missing` is `[1000, 1337]`, ascending.
+
+```ruby
+    it "reports both rules in one fail when a row is overdue and another threshold has no row" do
+      connection = connect_with(0)
+      add_row(connection, 100, created_ago: 20.minutes)
+      stub_total(1500)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("overdue" => [ { "threshold" => 100, "age_minutes" => 20 } ], "missing" => [ 1000, 1337 ])
+    end
+  end
+```
+
+Both rules together: 100 is overdue, and 1000 and 1337 have no rows. One fail carries both lists.
+
+```ruby
+  describe "errors: the check could not judge (M4)" do
+    before { connect_with(98) }
+
+    {
+```
+
+A group for Kit problems. The `before` connects with baseline 98 and nothing is stubbed yet.
+
+```ruby
+      "429 without Retry-After" => [ { status: 429, body: "" }, 429, "rate_limited" ],
+      "429 with Retry-After" => [ { status: 429, body: "", headers: { "Retry-After" => "30" } }, 429, "rate_limited" ],
+      "503" => [ { status: 503, body: "" }, 503, "unavailable" ],
+      "a timeout" => [ :timeout, nil, "timeout" ],
+      "a 401 (token_health owns the auth signal)" => [ :unauthorized, 401, "unauthorized" ],
+      "a body that drifted" => [ { status: 200, body: { pagination: {} }.to_json }, 200, "shape_drift" ]
+    }.each do |name, (answer, http_status, reason)|
+```
+
+A table of six Kit answers with the expected status and reason word: 429 twice, 503, a timeout, a 401 and a body that drifted. The `:unauthorized` marker is resolved inside the example, because the fixture path cannot be built inside the table.
+
+```ruby
+      it "gives error, never pass, for #{name}, after exactly one request, with only a status, a class and a reason in the evidence" do
+        answer = { status: 401, body: kit_body("account_get.401").to_json } if answer == :unauthorized
+        stub = stub_request(:get, KitOauthHelpers::TOTAL_URL)
+        answer == :timeout ? stub.to_timeout : stub.to_return(**answer)
+
+        result = run_check
+
+        expect(result.status).to eq("error")
+        expect(stub).to have_been_requested.once
+        expect(result.evidence).to include("http_status" => http_status, "reason" => reason)
+        expect(result.evidence.keys - %w[http_status error_class reason paths]).to eq([])
+        expect(result.evidence.to_json).not_to include("API key is invalid")
+      end
+    end
+```
+
+One example per row. The result is an error after exactly one request, with the right status and reason, and only the keys `http_status`, `error_class`, `reason` and `paths`. The expression `keys - %w[...]` is the keys that are not in the allowed list, and it must be empty. Kit's message text must not appear.
+
+```ruby
+    it "gives error with reason not_connected when there is no connection, and sends nothing" do
+      KitConnection.delete_all
+
+      result = run_check
+
+      expect(result).to have_attributes(status: "error", evidence: { "reason" => "not_connected", "error_class" => "Kit::NotConnected" })
+      expect(kit_requests).not_to have_been_made
+    end
+```
+
+No connection: an error with the exact evidence and no request.
+
+```ruby
+    it "gives error with reason connection_lost, and sends nothing, when the connection is lost" do
+      KitConnection.update_all(status: "lost")
+
+      result = run_check
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("reason" => "connection_lost", "error_class" => "Kit::ConnectionLost")
+      expect(kit_requests).not_to have_been_made
+    end
+  end
+```
+
+A lost connection: an error, reason `connection_lost`, and no request. This is the new reason word in `Base#kit_failure`.
+
+```ruby
+  # AC-032, the whole chain through RunCheckJob and the incident recorder.
+  describe "through RunCheckJob (M5, AC-032)" do
+```
+
+The whole chain through the job and the incident recorder.
+
+```ruby
+    it "fails twice with one open incident that names threshold 100 in its title and note, then closes it with cause pending after the tag lands" do
+      connection = connect_with(98)
+      row = add_row(connection, 100, created_ago: 0.seconds)
+      stub_total(100)
+
+      travel 11.minutes
+      2.times { RunCheckJob.perform_now("milestone_correctness") }
+
+      expect(CheckRun.where(check_id: "milestone_correctness").pluck(:status)).to eq(%w[fail fail])
+      incident = Incident.open_now.sole
+      expect(incident.check_id).to eq("milestone_correctness")
+      expect(incident.title).to eq("Milestone 100 is not tagged")
+      expect(incident.note).to include("milestone 100 was reached 11 minutes ago and has no tag yet")
+
+      row.update!(tagged_at: Time.current)
+      RunCheckJob.perform_now("milestone_correctness")
+
+      expect(CheckRun.where(check_id: "milestone_correctness").order(:ran_at, :id).last.status).to eq("pass")
+      expect(incident.reload).to have_attributes(cause: "pending")
+      expect(incident.closed_at).to be_present
+    end
+```
+
+M5: a row is created, 11 minutes pass (`travel 11.minutes` moves the frozen clock on), and the check runs twice. Both runs fail, and there is one open incident with the title "Milestone 100 is not tagged" and a note that says the milestone was reached 11 minutes ago. Then the row is tagged, the check runs again and passes, and the incident closes with cause `pending`.
+
+```ruby
+    it "names the threshold in the title and note of a missing row, too (Milestone 100 has no record)" do
+      connect_with(98)
+      stub_total(100)
+
+      RunCheckJob.perform_now("milestone_correctness")
+
+      incident = Incident.open_now.sole
+      expect(incident.title).to eq("Milestone 100 has no record")
+      expect(incident.note).to include("Kit reports 100 subscribers but milestone 100 was never recorded")
+    end
+  end
+end
+```
+
+A missing row, too: the title is "Milestone 100 has no record" and the note says Kit reports 100 subscribers but the milestone was never recorded.
+
+### src/spec/canary/checks/token_health_spec.rb
+<!-- sha: ee2d2b279dc5 -->
+
+Specs for the `token_health` check. The real `TokenManager` and the real `KitConnection` run; only Kit is faked, with WebMock and the real captured fixtures. Every token is a short fake string.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads Rails and the spec setup.
+
+```ruby
+# Slice 4 Part B (CON-days-since-003 section 1.1 row token_health, CON-001 section 1.2 and section 7, QA-05 on the check
+# side, CAP-002 review resolutions 10, 12 and 19). The check asks the token manager for a fresh token (it never forces a
+# refresh), calls GET /v4/account with it, and judges what it finds. The real TokenManager and the real KitConnection
+# run here; only Kit is stubbed, with WebMock and the real fixtures. Every token is a short fake string.
+RSpec.describe Canary::Checks::TokenHealth do
+  include_context "fake kit env"
+```
+
+The comment ties the examples to the contracts: the check asks for a fresh token and never forces a refresh, calls `GET /v4/account`, and judges what it finds. `include_context "fake kit env"` sets fake Kit credentials and WebMock.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 2, 10, 0, 0) }
+
+  before { travel_to(now) }
+```
+
+`now` is a fixed time and `travel_to` freezes the clock at it for each example, so token expiry times (`now + 30.hours`) are exact.
+
+```ruby
+  EVIDENCE_KEYS = %w[http_status step status expires_at refreshed refresh_reuse_accepted_before refresh_reuse_accepted_after on_trial].freeze
+```
+
+`EVIDENCE_KEYS` lists the eight keys the evidence must have, as a frozen array made with `%w[...]` (a shortcut for an array of strings). The first example compares the real keys to it, so a key cannot appear or vanish unnoticed.
+
+```ruby
+  def run_check(**options) = described_class.new(timeout_s: 60, **options).call
+```
+
+`run_check` builds the check with a 60 second timeout and runs it with `.call`. `**options` lets an example pass a clock or a token source. The endless-method form `def name = expression` is Ruby 3's one-line method.
+
+```ruby
+  def account_stub(token: "access-old", **answer)
+    answer = { status: 200, body: kit_body("account_get").to_json } if answer.empty?
+    stub_request(:get, KitOauthHelpers::ACCOUNT_URL).with(headers: { "Authorization" => "Bearer #{token}" }).to_return(**answer)
+  end
+```
+
+`account_stub` stubs `GET /v4/account`. It matches only a request with a given `Bearer` token, so an example can prove which token was sent. With no answer given it returns the real captured account body with status 200.
+
+```ruby
+  def refresh_answer(access: "access-new-1", refresh: "refresh-new-1") = oauth_response(kit_oauth_body("oauth_token.refresh", access: access, refresh: refresh))
+  def probe_answer = oauth_response(kit_oauth_body("oauth_token.refresh_reused", access: "access-new-2", refresh: "refresh-new-2"))
+```
+
+Two builders for token-URL answers from the captured fixtures with fake tokens put in: `refresh_answer` is the refresh itself, and `probe_answer` is the second request that tests whether Kit accepts the same refresh token again.
+
+```ruby
+  def stored_run(after:, status: "pass", at: now - 1.hour)
+    CheckRun.create!(check_id: "token_health", status: status, ran_at: at, evidence: { "refresh_reuse_accepted_after" => after })
+  end
+```
+
+`stored_run` writes an earlier `CheckRun` row for `token_health`, with a chosen reuse flag, status and time. The check reads the newest such row to know what the flag was last time.
+
+```ruby
+  describe "a healthy token (T1, T2)" do
+```
+
+The healthy cases.
+
+```ruby
+    it "T1 makes one account call with the stored token and no token request when 30 hours are left, and passes with exactly the documented evidence" do
+      make_connection(expires_at: now + 30.hours, refresh_reuse_accepted: true)
+      stub = account_stub
+      tokens = stub_token_url(refresh_answer)
+
+      result = run_check
+
+      expect(result.status).to eq("pass")
+      expect(tokens).to be_empty
+      expect(stub).to have_been_requested.once
+      expect(result.evidence.keys).to match_array(EVIDENCE_KEYS)
+      expect(result.evidence).to include(
+        "http_status" => 200, "step" => "account", "status" => "active", "refreshed" => false, "on_trial" => true,
+        "expires_at" => (now + 30.hours).iso8601, "refresh_reuse_accepted_before" => true, "refresh_reuse_accepted_after" => true
+      )
+      expect(result.evidence.to_json).not_to include("access-old", "refresh-old", "Parikshit", "owner@example.com")
+    end
+```
+
+T1: with 30 hours left, there is no refresh, so there is exactly one account call with the stored token and no request to the token URL (`tokens` is the list of posts the stub received, and it must be empty). The evidence must have exactly the eight keys and the documented values, and its JSON must hold none of the tokens, the account name or the owner's email.
+
+```ruby
+    it "T2 refreshes and probes when 23 hours are left (two token requests with the same spent token), then calls the account with the NEW token" do
+      make_connection(expires_at: now + 23.hours, refresh_reuse_accepted: true)
+      tokens = stub_token_url(refresh_answer, probe_answer)
+      stub = account_stub(token: "access-new-2") # the probe's 200 stored its own pair last
+      old_token_call = account_stub(token: "access-old")
+
+      result = run_check
+
+      expect(tokens.map { |post| post["refresh_token"] }).to eq(%w[refresh-old refresh-old])
+      expect(old_token_call).not_to have_been_requested
+      expect(stub).to have_been_requested.once
+      expect(result.status).to eq("pass")
+      expect(result.evidence).to include("refreshed" => true, "expires_at" => (now + 172_799).iso8601, "refresh_reuse_accepted_after" => true)
+    end
+  end
+```
+
+T2: with 23 hours left the manager refreshes and then probes (two token requests, both carrying the same spent refresh token `refresh-old`). The account call must then use the newest access token, not the old one (`old_token_call` must not be requested). The evidence says `refreshed` is true and the expiry is the one Kit sent last, 172,799 seconds ahead (the probe's answer is the one stored last).
+
+```ruby
+  describe "the refresh-token reuse flag (T3, CON-001 section 1.2)" do
+```
+
+The group for the reuse flag, whether Kit accepts a second use of a refresh token.
+
+```ruby
+    def flag_after_run(stored:, probe:, previous: nil)
+      make_connection(expires_at: now + 23.hours, refresh_reuse_accepted: stored)
+      stored_run(after: previous) unless previous.nil?
+      stub_token_url(refresh_answer, probe)
+      account_stub(token: probe == probe_answer ? "access-new-2" : "access-new-1")
+      run_check
+    end
+```
+
+`flag_after_run(stored:, probe:, previous:)` is a helper that sets up a connection with a stored flag, an optional earlier run, the refresh answer and the probe answer, and then runs the check. The ternary on `probe == probe_answer` chooses which access token the account stub should expect.
+
+```ruby
+    it "T3 fails when the probe turns true into false, with both values in the evidence" do
+      result = flag_after_run(stored: true, probe: invalid_grant_response)
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("refresh_reuse_accepted_before" => true, "refresh_reuse_accepted_after" => false, "step" => "account")
+    end
+```
+
+T3: the probe answers `invalid_grant`, so the flag goes from true to false. The check fails, and the evidence holds both values.
+
+```ruby
+    it "T3 turns the flag change into an incident whose note says it is probably Kit's change" do
+      make_connection(expires_at: now + 23.hours, refresh_reuse_accepted: true)
+      stub_token_url(refresh_answer, invalid_grant_response)
+      account_stub(token: "access-new-1")
+
+      RunCheckJob.perform_now("token_health")
+
+      incident = Incident.open_now.sole
+      expect(incident.title).to eq("Kit's refresh token rules changed")
+      expect(incident.note).to include("probably Kit's change")
+    end
+```
+
+The same change through `RunCheckJob.perform_now`, which records the run and opens an incident. `Incident.open_now.sole` is the one open incident. Its title is "Kit's refresh token rules changed" and its note says "probably Kit's change".
+
+```ruby
+    it "T3 passes when the probe keeps true, and when the flag goes from unknown (nil) to a value for the first time" do
+      expect(flag_after_run(stored: true, probe: probe_answer).status).to eq("pass")
+
+      KitConnection.delete_all
+      first = flag_after_run(stored: nil, probe: probe_answer)
+      expect(first.status).to eq("pass")
+      expect(first.evidence).to include("refresh_reuse_accepted_before" => nil, "refresh_reuse_accepted_after" => true)
+    end
+```
+
+No change is a pass. The second half deletes the connection and starts again with an unknown flag (`nil`): going from unknown to a value for the first time is not a change.
+
+```ruby
+    it "T3 fails when the stored flag is unchanged during this run but differs from what the previous run recorded (another caller refreshed in between)" do
+      make_connection(expires_at: now + 30.hours, refresh_reuse_accepted: false)
+      stored_run(after: true)
+      account_stub
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("refresh_reuse_accepted_before" => true, "refresh_reuse_accepted_after" => false)
+    end
+```
+
+The stored flag did not change during this run, but it differs from what the previous run recorded, because another caller refreshed in between. The check still fails: it compares against the last recorded value, not only its own start.
+
+```ruby
+    it "T3 passes when the flag equals what the previous run recorded, and ignores an earlier run that ended in error" do
+      make_connection(expires_at: now + 30.hours, refresh_reuse_accepted: false)
+      stored_run(after: false, at: now - 2.hours)
+      stored_run(after: true, status: "error", at: now - 1.hour)
+      account_stub
+
+      expect(run_check.status).to eq("pass")
+    end
+  end
+```
+
+Two earlier runs exist: an old one with `false` and a newer one that ended in `error` with `true`. The error run must be ignored, so `false` equals the current flag and the check passes.
+
+```ruby
+  describe "a lost or missing connection (T4)" do
+```
+
+A group for dead or absent logins.
+
+```ruby
+    it "T4 fails with status lost and step refresh when Kit answers invalid_grant to the refresh, marks the row lost, and sends one request only" do
+      connection = make_connection(expires_at: now + 23.hours)
+      tokens = stub_token_url(invalid_grant_response)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("status" => "lost", "step" => "refresh")
+      expect(connection.reload.status).to eq("lost")
+      expect(tokens.size).to eq(1)
+      expect(result.evidence.to_json).not_to include("provided authorization grant", "refresh-old")
+    end
+```
+
+T4: Kit answers `invalid_grant` to the refresh. The check fails with `status` lost and `step` refresh, the stored row is marked lost, and exactly one token request was sent. The evidence must not hold Kit's description or the old refresh token.
+
+```ruby
+    it "T4 fails again with no Kit request at all on the second run, because the row is lost already" do
+      make_connection(status: "lost", expires_at: now + 23.hours)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("status" => "lost", "step" => "refresh")
+      expect(kit_requests).not_to have_been_made
+    end
+```
+
+Second run on a row that is already lost: it fails the same way and sends no Kit request at all.
+
+```ruby
+    it "T4 gives error with reason not_connected, and sends nothing, when there is no connection" do
+      result = run_check
+
+      expect(result).to have_attributes(status: "error", evidence: { "reason" => "not_connected", "error_class" => "Kit::NotConnected" })
+      expect(kit_requests).not_to have_been_made
+    end
+  end
+```
+
+No connection at all: an error (the check cannot judge), not a fail, with the exact evidence hash, and nothing sent.
+
+```ruby
+  describe "what Kit can answer (T5)" do
+    before { make_connection(expires_at: now + 30.hours) }
+```
+
+A group for the other ways Kit can answer. A `before` stores a connection with 30 hours left.
+
+```ruby
+    it "T5 fails with http_status 401 and the step account, and keeps Kit's message out, when GET /v4/account answers the real 401 body" do
+      account_stub(status: 401, body: kit_body("account_get.401").to_json)
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("http_status" => 401, "step" => "account")
+      expect(result.evidence.to_json).not_to include("API key is invalid")
+    end
+```
+
+A real 401 body from the account endpoint is a fail with `http_status` 401 and `step` account. The evidence must not contain Kit's message text.
+
+```ruby
+    it "T5 fails with step refresh when the token URL itself answers 401" do
+      KitConnection.update_all(expires_at: now + 23.hours)
+      stub_request(:post, KitOauthHelpers::TOKEN_URL).to_return(status: 401, body: "")
+
+      result = run_check
+
+      expect(result.status).to eq("fail")
+      expect(result.evidence).to include("http_status" => 401, "step" => "refresh")
+    end
+
+    {
+```
+
+A 401 from the token URL itself is also a fail, but with `step` refresh. `update_all` changes the expiry without callbacks, to make a refresh due.
+
+```ruby
+      "429 without Retry-After" => [ { status: 429, body: "" }, "rate_limited", 429 ],
+      "429 with Retry-After 30" => [ { status: 429, body: "", headers: { "Retry-After" => "30" } }, "rate_limited", 429 ],
+      "503" => [ { status: 503, body: "" }, "unavailable", 503 ],
+      "a timeout" => [ :timeout, "timeout", nil ]
+    }.each do |name, (answer, reason, http_status)|
+```
+
+A table of four failures on the account call and the reason word each should produce: 429 with and without `Retry-After`, 503 and a timeout.
+
+```ruby
+      it "T5 gives error, never fail and never pass, for #{name} on the account call" do
+        stub = stub_request(:get, KitOauthHelpers::ACCOUNT_URL)
+        answer == :timeout ? stub.to_timeout : stub.to_return(**answer)
+
+        result = run_check
+
+        expect(result.status).to eq("error")
+        expect(result.evidence).to include("reason" => reason, "http_status" => http_status, "step" => "account")
+      end
+    end
+```
+
+One generated example per row. All four are errors, never a fail and never a pass, because Kit being busy says nothing about the login. The evidence has the reason, the status (or `nil` for a timeout) and `step` account.
+
+```ruby
+    it "T5 gives error with the failing paths when the account body drifted (plan.on_trial renamed)" do
+      account_stub(status: 200, body: drifted_account_body.to_json)
+
+      result = run_check
+
+      expect(result.status).to eq("error")
+      expect(result.evidence).to include("reason" => "shape_drift")
+      expect(result.evidence["paths"]).to include("/account/plan/on_trial")
+    end
+```
+
+An account body whose `plan.on_trial` was renamed is a shape drift. The evidence holds the reason and the JSON path that failed, and no values.
+
+```ruby
+    it "T8 (AC-003 support) fails and opens one incident when the stored access token was revoked and the account call answers 401" do
+      KitConnection.current.update!(access_token: "revoked")
+      account_stub(token: "revoked", status: 401, body: kit_body("account_get.401").to_json)
+
+      RunCheckJob.perform_now("token_health")
+
+      incident = Incident.open_now.sole
+      expect(incident.check_id).to eq("token_health")
+      expect(incident.title).to eq("Kit refused the access token")
+      expect([ incident.note, incident.evidence ].to_json).not_to include("revoked")
+    end
+  end
+```
+
+T8: the stored access token was revoked, so the account call answers 401. Running through `RunCheckJob` fails the check and opens exactly one incident titled "Kit refused the access token". Neither the note nor the evidence may contain the word `revoked`, which stands for the token.
+
+```ruby
+  describe "the time budget (T7)" do
+```
+
+The time budget group.
+
+```ruby
+    it "T7 gives error TimeBudget and makes no account request when too little of the timeout is left after the token step" do
+      make_connection(expires_at: now + 30.hours)
+      seconds = [ 0 ] # the fake clock; the token step moves it 50 s ahead, so 10 s of the 60 s are left
+      clock = -> { Time.at(seconds.first).utc }
+      slow_tokens = Object.new
+      slow_tokens.define_singleton_method(:fresh_token) do
+        seconds[0] = 50
+        "access-old"
+      end
+      stub = account_stub
+
+      result = described_class.new(timeout_s: 60, token_source: slow_tokens, clock: clock).call
+
+      expect(result.status).to eq("error")
+      expect(result.evidence["error_class"]).to eq("TimeBudget")
+      expect(stub).not_to have_been_requested
+    end
+  end
+```
+
+T7: a fake clock array `seconds` and a fake token source whose `fresh_token` moves the clock 50 seconds ahead, so only 10 of the 60 seconds remain, which is less than one Kit call may take. The check must give an error named `TimeBudget` and must not make the account request. `Object.new` with `define_singleton_method` builds a one-off object with one method, and the lambda `clock` reads the array, so the example controls time without sleeping.
+
+```ruby
+  describe "privacy" do
+```
+
+The privacy group.
+
+```ruby
+    it "keeps every token, Kit's wording and the account name out of the stored evidence, the incident and the log" do
+      make_connection(expires_at: now + 30.hours)
+      account_stub(status: 401, body: { errors: [ "Kit-said-LEAKWORD owner@example.org token tok-fake-0001" ] }.to_json)
+
+      log = captured_log { 2.times { RunCheckJob.perform_now("token_health") } }
+
+      stored = [ CheckRun.pluck(:evidence), Incident.pluck(:title, :note, :evidence), log ].to_json
+      expect(stored).not_to include("LEAKWORD", "owner@example.org", "tok-fake-0001", "access-old", "refresh-old", "Bearer")
+      expect(Incident.open_now.count).to eq(1)
+    end
+  end
+end
+```
+
+Kit answers 401 with a body containing a made-up word, an email and a token-like string. The job is run twice. Everything stored (evidence, incident title, note and evidence, and the whole log) must contain none of them, and the two runs must produce one open incident, not two.
+
 ### src/spec/config/queue_spec.rb
 <!-- sha: c6819f751d1c -->
 
@@ -605,8 +1343,336 @@ end
 
 Five examples cover the condition: development without the flag loads the plugin; no `RAILS_ENV` at all (the Rails default) loads it; production with the flag set to `1` loads it; production with the flag set to `0` or to an empty string does not; production without the flag does not.
 
+### src/spec/jobs/tag_milestone_job_spec.rb
+<!-- sha: 8c9b6f47ed41 -->
+
+Specs for `TagMilestoneJob`: how it finds or creates the tag, what it stores, the retry schedule for Kit's rate limits and outages (AC-032), the errors it must not retry, and what it keeps out of the log. Kit is WebMock only and every token is fake.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads Rails and the spec setup.
+
+```ruby
+# Slice 3 (CAP-004), AC-032 first half, SPEC section 5.3: the job that tags the subscriber who reached a milestone.
+# Kit is WebMock only. Every connection has 30 hours left, so fresh_token never refreshes and the token URL is never hit.
+RSpec.describe TagMilestoneJob, type: :job do
+  include_context "fake kit env"
+```
+
+`type: :job` gives the group Active Job's test helpers. `fake kit env` is a shared setup with a fake Kit client and WebMock switched on. The comment says every connection has 30 hours left, so `fresh_token` never refreshes and the token URL is never needed.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 2, 10, 0, 0) }
+  let(:connection) { milestone_connection(baseline: 98) }
+  # The clock moves first, so the connection's 30 hours are counted from the fake now.
+  before { travel_to(now) }
+  let!(:milestone) { Milestone.create!(kit_connection_id: connection.id, threshold: 100, kit_subscriber_id: MilestoneHelpers::SUBSCRIBER_ID) }
+```
+
+Three definitions. `now` is a fixed instant. `connection` is a stored connection with baseline 98. The `before { travel_to(now) }` is written before the `let!` on purpose, with a comment: `let!` runs its block before each example in the order written, so the clock must move first, otherwise the connection's 30 hours would be counted from the real clock and look expired against the fake `now`. `let!` (with a bang) builds the milestone row eagerly instead of on first use.
+
+```ruby
+  describe "tagging" do
+```
+
+A group for the normal flow.
+
+```ruby
+    it "J1 uses the tag that is already listed (no create) and stores tagged_at from Kit's answer" do
+      stub_tags_list(tags_body([ "other", "milestone-reader" ]))
+      create = stub_tag_create
+      tag = stub_request(:post, tag_subscriber_url(tag_id: MilestoneHelpers::TAG_ID + 1)).to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+
+      described_class.perform_now(milestone.id)
+
+      expect(create).not_to have_been_requested
+      expect(tag).to have_been_requested.once
+      expect(milestone.reload.tagged_at).to eq(Time.iso8601(kit_body("tags_tag_subscriber").dig("subscriber", "tagged_at")))
+    end
+```
+
+J1: the list already holds `milestone-reader` as its second tag, so the job must use that tag's id and must not call the create. The stubs are named (`create`, `tag`) so the example can check afterwards whether each was requested. The stored `tagged_at` must equal Kit's time parsed with `Time.iso8601`.
+
+```ruby
+    it "J2 creates the tag once, with the manifest name, when the real list holds only days-since-canary, then tags" do
+      list = stub_tags_list(kit_body("tags_list"))
+      create = stub_tag_create
+      stub_tag_subscriber
+
+      described_class.perform_now(milestone.id)
+
+      expect(list).to have_been_requested.once
+      expect(create.with(body: { "name" => "milestone-reader" }.to_json)).to have_been_requested.once
+      expect(a_request(:post, tag_subscriber_url)).to have_been_made.once
+      expect(milestone.reload.tagged_at).to eq(Time.utc(2026, 12, 2, 10, 0, 6))
+    end
+```
+
+J2: the real captured list holds only `days-since-canary`, so the tag does not exist. The job must create it once, sending exactly `{"name":"milestone-reader"}` (`.with(body: ...)` narrows a stub to requests with that body), then tag. The stored time must be the fixed `10:00:06`.
+
+```ruby
+    it "matches the tag name without regard to case or outer spaces, and uses the lowest id when two match" do
+      stub_tags_list(tags_body([ "other", " Milestone-Reader ", "milestone-reader" ]))
+      lowest = stub_tag_subscriber(tag_id: MilestoneHelpers::TAG_ID + 1)
+
+      described_class.perform_now(milestone.id)
+
+      expect(lowest).to have_been_requested.once
+      expect(a_request(:post, MilestoneHelpers::TAGS_URL)).not_to have_been_made
+    end
+```
+
+The name match ignores case and outer spaces, and the lowest id wins. Of the two matching tags, the second (id `TAG_ID + 1`) is the lower id, so only that tagging URL is requested and nothing is created.
+
+```ruby
+    it "J3 carries on when the create answers 422 but a second list now has the tag (a parallel job made it)" do
+      stub_tags_list(kit_body("tags_list"), tags_body([ "milestone-reader" ]))
+      stub_request(:post, MilestoneHelpers::TAGS_URL).to_return(status: 422, body: kit_body("subscribers_create.422").to_json) # built, no real capture
+      tag = stub_tag_subscriber
+
+      described_class.perform_now(milestone.id)
+
+      expect(tag).to have_been_requested.once
+      expect(milestone.reload.tagged_at).to be_present
+    end
+```
+
+J3: the list shows no tag, the create answers 422, but a second list now holds the tag (another job made it). `stub_tags_list` is given two bodies, answered in order. The job must carry on and tag. The comment says the 422 body is built, not a real capture.
+
+```ruby
+    it "J3 raises Unprocessable and tags nobody when the create answers 422 and the tag is still absent" do
+      stub_tags_list(kit_body("tags_list"))
+      stub_request(:post, MilestoneHelpers::TAGS_URL).to_return(status: 422, body: kit_body("subscribers_create.422").to_json)
+      tag = stub_tag_subscriber
+
+      expect { described_class.perform_now(milestone.id) }.to raise_error(Kit::Unprocessable)
+
+      expect(tag).not_to have_been_requested
+      expect(milestone.reload.tagged_at).to be_nil
+    end
+```
+
+J3 again, other side: the 422 is real, because the tag is still absent from the second list, so the job raises `Kit::Unprocessable`, tags nobody and leaves `tagged_at` empty.
+
+```ruby
+    it "J4 raises TagListIncomplete and creates nothing when the first page says there is a next page and lacks the tag" do
+      stub_tags_list(tags_body([ "other" ], has_next_page: true))
+      create = stub_tag_create
+
+      expect { described_class.perform_now(milestone.id) }.to raise_error(Milestones::Tagger::TagListIncomplete)
+
+      expect(create).not_to have_been_requested
+      expect(milestone.reload.tagged_at).to be_nil
+    end
+```
+
+J4: the first page of tags says `has_next_page` and lacks our tag. Creating the tag could make a duplicate, so the job raises `TagListIncomplete` and never calls create.
+
+```ruby
+    it "stores the current time, and logs only a class name, when Kit's tagged_at is not an ISO 8601 time" do
+      stub_tagging(tagged_at: "yesterday-ish")
+
+      log = captured_log { described_class.perform_now(milestone.id) }
+
+      expect(milestone.reload.tagged_at).to eq(now)
+      expect(log).to include("Milestones::Tagger")
+      expect(log).not_to include("yesterday-ish")
+    end
+  end
+```
+
+If Kit's `tagged_at` is not a time (`"yesterday-ish"`), the job stores the current time instead, and the log names the module `Milestones::Tagger` but never repeats Kit's value. `captured_log` collects everything written to the logger inside its block.
+
+```ruby
+  describe "idempotence" do
+```
+
+A group for repeated runs.
+
+```ruby
+    it "J5 makes no Kit call for a row that is already tagged, and returns quietly for a row that is gone" do
+      milestone.update!(tagged_at: now - 1.hour)
+
+      described_class.perform_now(milestone.id)
+      described_class.perform_now(milestone.id + 1000)
+
+      expect(kit_requests).not_to have_been_made
+      expect(milestone.reload.tagged_at).to eq(now - 1.hour)
+    end
+  end
+```
+
+J5: a row that already has `tagged_at` is skipped with no Kit call and its time is unchanged, and a row id that does not exist returns quietly. That is what makes a hand re-run harmless.
+
+```ruby
+  # AC-032, first half: Kit answers the tag request with an error on every try. KitRetry makes one try and three
+  # retries, so four requests in all. The queue is not drained by a block: each retry is read from the test adapter
+  # (its time is in :at) and run by hand at that time, so the wait of every retry can be checked.
+  describe "retries on a rate limit or an outage (J6)" do
+    # The tag exists already, so the only call that can fail is the tag request.
+    before { stub_tags_list(tags_body([ "milestone-reader" ])) }
+```
+
+AC-032, first half. The comment explains the method: Kit fails on every try, `KitRetry` makes one try and three retries, and the specs do not drain the queue with a block. Each retry is read from the test adapter, where its run time is stored in `:at`, and is executed by hand at that time, so the wait of every retry can be checked.
+
+```ruby
+    def enqueued = ActiveJob::Base.queue_adapter.enqueued_jobs
+```
+
+`enqueued` is a short name for the list of jobs in the test queue. The `before` above it stubs the tag list so only the tag request can fail.
+
+```ruby
+    # Try 1, then each retry in turn. Returns [waits in seconds, the error the last try raised].
+    def run_all_tries
+      described_class.perform_now(milestone.id)
+      waits = []
+      raised = nil
+      3.times do
+        entry = enqueued.last
+        waits << (entry[:at] - Time.current.to_f).round
+        travel_to(Time.at(entry[:at]).utc)
+        begin
+          ActiveJob::Base.execute(entry)
+        rescue Kit::Error => e
+          raised = e
+        end
+      end
+      [ waits, raised ]
+    end
+
+    {
+```
+
+`run_all_tries` performs try 1, then three times reads the newest queued retry, records how many seconds from now it is due (`entry[:at]` is a Unix time, so `.round` gives whole seconds), moves the clock to that time with `travel_to`, and runs it with `ActiveJob::Base.execute`. A `begin ... rescue Kit::Error => e` keeps the last error. It returns the waits and the error, so the examples can compare both.
+
+```ruby
+      "429 with no Retry-After header" => [ { status: 429, body: "" }, [ 60, 60, 60 ], Kit::RateLimited ],
+      "429 with Retry-After 30" => [ { status: 429, body: "", headers: { "Retry-After" => "30" } }, [ 30, 30, 30 ], Kit::RateLimited ],
+      "503" => [ { status: 503, body: "" }, [ 5, 10, 20 ], Kit::Unavailable ],
+      "a timeout" => [ :timeout, [ 5, 10, 20 ], Kit::Unavailable ]
+    }.each do |name, (answer, expected_waits, error_class)|
+```
+
+A table of four failures with the waits expected: a 429 with no header waits 60 s each time (the client default), a 429 with `Retry-After: 30` waits 30 s, and a 503 or a timeout waits 5, 10 and 20 s. Each row is `[answer, waits, error class]`.
+
+```ruby
+      it "AC-032 (429/503): after #{name} on every try it sends 4 requests, waits #{expected_waits.join(', ')} s, raises #{error_class} and leaves tagged_at nil" do
+        stub = stub_request(:post, tag_subscriber_url)
+        answer == :timeout ? stub.to_timeout : stub.to_return(**answer)
+
+        waits, raised = run_all_tries
+
+        expect(a_request(:post, tag_subscriber_url)).to have_been_made.times(4)
+        expect(waits).to eq(expected_waits)
+        expect(raised).to be_a(error_class)
+        expect(enqueued.size).to eq(3) # no fifth try is queued
+        expect(milestone.reload.tagged_at).to be_nil
+      end
+    end
+```
+
+One example per row. It must send exactly 4 requests in all, wait the expected times, raise the right error after the last try, queue no fifth try (`enqueued.size` is 3, one retry per failed try but the last) and leave `tagged_at` empty.
+
+```ruby
+    it "recovers when the second try works: tagged_at is stored and no more retries are queued" do
+      stub_request(:post, tag_subscriber_url).to_return({ status: 503, body: "" }, { status: 201, body: kit_body("tags_tag_subscriber").to_json })
+
+      described_class.perform_now(milestone.id)
+      travel_to(Time.at(enqueued.last[:at]).utc)
+      ActiveJob::Base.execute(enqueued.last)
+
+      expect(milestone.reload.tagged_at).to be_present
+      expect(enqueued.size).to eq(1)
+    end
+  end
+```
+
+Recovery: the first try answers 503 and the second 201. After the retry runs, `tagged_at` is stored and no further retry is queued.
+
+```ruby
+  describe "errors that waiting cannot fix (J7)" do
+```
+
+A group for errors that must not be retried.
+
+```ruby
+    it "tries exactly once, queues no retry and raises, for Unauthorized, ConnectionLost, NotConnected and ShapeDrift" do
+      stub_tags_list(tags_body([ "milestone-reader" ]))
+      drift = kit_body("tags_tag_subscriber").deep_dup.tap { |b| b["subscriber"]["id"] = "not-an-int" }
+      answers = {
+        Kit::Unauthorized => -> { stub_request(:post, tag_subscriber_url).to_return(status: 401, body: kit_body("account_get.401").to_json) },
+        Kit::ShapeDrift => -> { stub_request(:post, tag_subscriber_url).to_return(status: 201, body: drift.to_json) },
+        Kit::ConnectionLost => -> { connection.update!(status: "lost") },
+        Kit::NotConnected => -> { connection.destroy }
+      }
+
+      answers.each do |error_class, arrange|
+        arrange.call
+        expect { described_class.perform_now(milestone.id) }.to raise_error(error_class)
+        expect(ActiveJob::Base.queue_adapter.enqueued_jobs).to be_empty, error_class.name
+        connection.update!(status: "active") if error_class == Kit::ConnectionLost
+      end
+      expect(a_request(:post, tag_subscriber_url)).to have_been_made.times(2) # the first two only; the last two never reached Kit
+    end
+```
+
+J7: for each of four errors, the job raises at once and queues nothing. Each error is arranged by a small lambda, `-> { ... }`: a 401, a body of the wrong shape (the subscriber id as text), a lost connection and no connection at all. `answers.each do |error_class, arrange|` loops over the hash. At the end only two requests were sent to Kit, because the last two errors fail before any call.
+
+```ruby
+    it "J8 keeps the token and Kit's text out of the whole log, whichever way a run ends" do
+      stub_tags_list(tags_body([ "milestone-reader" ]))
+      stub_request(:post, tag_subscriber_url).to_return(status: 422, body: { errors: [ "Kit-said-LEAKWORD owner@example.org" ] }.to_json)
+
+      log = captured_log do
+        expect { described_class.perform_now(milestone.id) }.to raise_error(Kit::Unprocessable)
+      end
+
+      expect(log).not_to include("access-old", "LEAKWORD", "owner@example.org", "Bearer")
+    end
+  end
+```
+
+J8: Kit answers 422 with text that includes a made-up word and an email. The job raises, and the whole log must contain neither the token, `Bearer`, the word nor the email. This is why the job re-raises Kit errors with a fixed message. That re-raise now lives in `KitRetry`, which this job includes.
+
+```ruby
+  # Review I2: a burst (100, 1000, 1337) queues three of these jobs, and Solid Queue runs three worker threads. The jobs
+  # must not run side by side, or each could list no tag and create it. The test adapter does not enforce the limit, so
+  # the settings are asserted here and the one-create rule is asserted on jobs run one after the other.
+  describe "one tag creation across a burst (I2)" do
+    it "runs one at a time, under one shared key, so a parallel create cannot happen" do
+      expect(described_class.concurrency_limit).to eq(1)
+      expect(described_class.concurrency_key.call(milestone.id)).to eq("kit_milestone_tag")
+      expect(described_class.concurrency_key.call(milestone.id + 1)).to eq("kit_milestone_tag")
+    end
+
+    it "asks Kit to create the tag at most once across the three jobs of a burst" do
+      rows = [ 1000, 1337 ].map { |t| Milestone.create!(kit_connection_id: connection.id, threshold: t, kit_subscriber_id: MilestoneHelpers::SUBSCRIBER_ID) } << milestone
+      empty = tags_body([])
+      stub_request(:get, MilestoneHelpers::TAGS_URL).to_return({ status: 200, body: empty.to_json }, { status: 200, body: tags_body([ "milestone-reader" ]).to_json })
+      create = stub_tag_create
+      stub_tag_subscriber
+
+      rows.each { |row| described_class.perform_now(row.id) }
+
+      expect(create).to have_been_requested.once
+      expect(rows.map { |row| row.reload.tagged_at }).to all(be_present)
+    end
+  end
+
+  it "does not defer its enqueue to after a transaction commit, like the other jobs" do
+    expect(described_class.enqueue_after_transaction_commit).to be(false)
+  end
+end
+```
+
+The job must have `enqueue_after_transaction_commit` set to `false`, like the other jobs, so it is queued at once.
+
+The new `describe` block answers a review finding: three jobs of one burst must not each create the tag. The first example reads the job class. `concurrency_limit` is what `limits_concurrency to: 1` stored, and `concurrency_key` is the lambda, which is called with two different row ids and must answer the same text both times. The test queue adapter ignores these settings, so reading them is the only way to check them here. In the second example `rows` is three milestones (the one made at the top, plus 1000 and 1337; `<<` adds the third to the array). Kit's tag list is stubbed with two answers in a row: first no tags, then one tag called `milestone-reader`. The three jobs are run one after the other with `perform_now`. The first finds no tag and creates it. The other two list again, find it, and do not create. `have_been_requested.once` proves the create was sent one time, and `all(be_present)` that every row got its `tagged_at`.
+
 ### src/spec/lib/kit/client_spec.rb
-<!-- sha: fd1e04fd99d8 -->
+<!-- sha: c548d3467cde -->
 
 The spec for `Kit::Client#account`. It covers every row of the CON-001 section 2.1 error table that the account call can meet (invariants I-03 and I-04). It uses WebMock to stub the network, with response bodies taken from the real captures. See [WebMock](../02-rails.md#rspec).
 
@@ -1140,6 +2206,76 @@ end
 
 Reads the options of the OAuth Faraday connection. The open and read timeouts must be 5 and 10 seconds, and the default headers must not include `Authorization`.
 
+**Slice 3 additions.** The tables of the canary-method examples got two new rows each, and a new group tests the two tag calls.
+
+- In the `specs` table (one row per method: the verb, the URL, a lambda that calls it and the fixture name), two rows were added: `create_tag` (`POST /v4/tags`, fixture `tags_create`) and `tag_subscriber` (`POST /v4/tags/26586596/subscribers/4412185600`, fixture `tags_tag_subscriber`). The table drives the generated examples for 401, 422, 429, 503, a timeout and a refused connection, so both new methods get all of them for free.
+- In the `drifts` table (what to remove from a copy of the real fixture to make the answer drift), two rows were added. `create_tag` deletes the `tag` key. `tag_subscriber` changes the subscriber id from a number to a string. Both must make the client raise `Kit::ShapeDrift` with at least one failing path.
+
+```ruby
+  # Slice 3 (CAP-004): the two calls that tag a subscriber. The 401, 422, 429, 503, timeout, refused and drift cells of
+  # both are in the "canary methods" tables above (create_tag and tag_subscriber are rows there). The 422 has no real
+  # capture for tags, so those cells use the subscribers_create.422 fixture: built, no real capture.
+  describe "tag methods (Slice 3)" do
+    it "sends POST /v4/tags with the JSON name and the Bearer token, and returns the tags_create body" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags")
+        .with(body: { "name" => "milestone-reader" }.to_json, headers: { "Authorization" => "Bearer #{token}", "Content-Type" => "application/json" })
+        .to_return(status: 201, body: kit_body("tags_create").to_json)
+
+      expect(client.create_tag(name: "milestone-reader")).to eq(kit_body("tags_create"))
+      expect(stub).to have_been_requested.once
+    end
+```
+
+The comment says where the failure cells live and admits that the 422 body is built, not captured. The first example stubs `POST /v4/tags` so that it only matches a request with exactly the JSON body `{"name":"milestone-reader"}` and a Bearer token and a JSON content type. It checks that the client returns the fixture body unchanged and that the stub was used once. `.with(body:, headers:)` is how WebMock narrows a stub, and a request that does not match raises, which fails the example.
+
+```ruby
+    it "sends POST /v4/tags/26586596/subscribers/4412185600 with an empty JSON body and returns the tags_tag_subscriber body" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags/26586596/subscribers/4412185600")
+        .with(body: "{}", headers: { "Authorization" => "Bearer #{token}" })
+        .to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+
+      expect(client.tag_subscriber(tag_id: 26_586_596, subscriber_id: 4_412_185_600)).to eq(kit_body("tags_tag_subscriber"))
+      expect(stub).to have_been_requested.once
+    end
+```
+
+The same for tagging. The URL carries both ids, the body is the two characters `{}` and the answer is the fixture. The subscriber id is over four billion, which proves the client does not squeeze it into 32 bits.
+
+```ruby
+    it "refuses a tag id or subscriber id that is not an integer before anything is sent (path injection guard)" do
+      [ "1/../x", "12abc", "", nil, "1\n/x", 1.5 ].each do |bad|
+        expect { client.tag_subscriber(tag_id: bad, subscriber_id: 1) }.to raise_error(ArgumentError), "tag_id #{bad.inspect}"
+        expect { client.tag_subscriber(tag_id: 1, subscriber_id: bad) }.to raise_error(ArgumentError), "subscriber_id #{bad.inspect}"
+      end
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+```
+
+The guard against a bad id changing the URL. Six hostile values are tried in both places: a path with a slash and dots, digits followed by letters, an empty string, `nil`, a string with a newline and a slash, and a float. Each must raise `ArgumentError` from `path_id` before the request is built. The last line asserts no request of any kind (`:any`, any URL) was made. The second argument to `raise_error(...)` here is a failure message, and `bad.inspect` shows the value that slipped through if one does.
+
+```ruby
+    it "accepts the ids as numeric strings, the way a job argument may arrive" do
+      stub = stub_request(:post, "https://api.kit.com/v4/tags/7/subscribers/9").to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+
+      client.tag_subscriber(tag_id: "7", subscriber_id: "9")
+
+      expect(stub).to have_been_requested.once
+    end
+```
+
+Digits in a string are fine (`Integer("7", 10)` is 7), because ids can reach the client as text from a job argument.
+
+```ruby
+    it "accepts a 200 from create_tag too, because the answer for an existing name is not captured" do
+      stub_request(:post, "https://api.kit.com/v4/tags").to_return(status: 200, body: kit_body("tags_create").to_json)
+
+      expect(client.create_tag(name: "milestone-reader").dig("tag", "id")).to eq(26_586_596)
+    end
+  end
+```
+
+Kit might answer 200 and not 201 for a tag name that exists already. This was never captured, so the client accepts any 2xx and returns the body. `dig("tag", "id")` reads the nested id.
+
 ### src/spec/lib/kit/timing_spec.rb
 <!-- sha: 608840429b3a -->
 
@@ -1212,6 +2348,88 @@ end
 ```
 
 A 401 is logged like any other response, with `status=401`.
+
+### src/spec/models/milestone_spec.rb
+<!-- sha: f405a417cedc -->
+
+Specs for the `Milestone` model: what a valid row looks like, the unique index, the validations, the `untagged` scope and the columns it must not have.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads Rails and the spec setup. The comment ties the model to the architecture document: one row per connection and threshold, ids and times only.
+
+```ruby
+# AS section 4 (Milestone) and CON-days-since-003 section 2.4: one row per (connection, threshold), ids and times only.
+RSpec.describe Milestone do
+```
+
+`RSpec.describe Milestone` opens a group for the model.
+
+```ruby
+  def build_row(**attributes)
+    described_class.new({ kit_connection_id: 1, threshold: 100, kit_subscriber_id: 4_412_185_600 }.merge(attributes))
+  end
+```
+
+`build_row` is a helper that makes an unsaved `Milestone` with sensible defaults, and lets a call change any of them with `**attributes`. `described_class` is RSpec's name for the class named in `describe`. `.merge(attributes)` puts the caller's values over the defaults.
+
+```ruby
+  it "saves a row with a connection id, a threshold and a subscriber id, and leaves tagged_at empty" do
+    row = build_row
+    row.save!
+
+    expect(row.reload).to have_attributes(threshold: 100, tagged_at: nil)
+    expect(row.created_at).to be_present
+  end
+```
+
+Saves a row and reloads it from the database. `have_attributes(threshold: 100, tagged_at: nil)` checks several attributes at once, and `be_present` checks `created_at` was filled in by Rails.
+
+```ruby
+  it "refuses a second row for the same connection and threshold (the unique index), and lets another connection have it" do
+    build_row.save!
+
+    expect { described_class.insert!({ kit_connection_id: 1, threshold: 100, kit_subscriber_id: 2 }) }.to raise_error(ActiveRecord::RecordNotUnique)
+    expect(build_row(kit_connection_id: 2)).to be_valid
+    expect(build_row(threshold: 1000)).to be_valid
+  end
+```
+
+The unique index. `insert!` skips validations and goes straight to SQL, so a duplicate can only be stopped by the database, and the example expects `ActiveRecord::RecordNotUnique`. The next two lines show that a different connection or a different threshold is allowed. `be_valid` calls `valid?` on the object.
+
+```ruby
+  it "refuses a threshold that is 0, negative or not a whole number, and a missing subscriber or connection" do
+    expect(build_row(threshold: 0)).not_to be_valid
+    expect(build_row(threshold: -5)).not_to be_valid
+    expect(build_row(threshold: 1.5)).not_to be_valid
+    expect(build_row(kit_subscriber_id: nil)).not_to be_valid
+    expect(build_row(kit_connection_id: nil)).not_to be_valid
+  end
+```
+
+The validations: a threshold of 0, a negative one and 1.5 are all refused, and so are a missing subscriber id and a missing connection id. `not_to be_valid` is the opposite of `be_valid`.
+
+```ruby
+  it "has an untagged scope that returns only the rows whose tagged_at is nil" do
+    open_row = build_row.tap(&:save!)
+    build_row(threshold: 1000, tagged_at: Time.current).save!
+
+    expect(described_class.untagged).to eq([ open_row ])
+  end
+```
+
+The `untagged` scope. One row has no `tagged_at`, the other has one, and `Milestone.untagged` must return only the first. `.tap(&:save!)` saves the row and returns it, so the line both saves and assigns. `eq([ open_row ])` compares to an array with one row.
+
+```ruby
+  it "has no column that could hold an email, a name, a payload or a body: only ids, the threshold and times" do
+    expect(described_class.column_names).to match_array(%w[id kit_connection_id threshold kit_subscriber_id tagged_at created_at updated_at])
+  end
+end
+```
+
+A privacy guard. The model's column list must be exactly the ids, the threshold and times. If anyone adds an email, name or payload column later, this example fails. `match_array` compares lists ignoring order.
 
 ### src/spec/rails_helper.rb
 <!-- sha: 018296d43d8f -->
@@ -1854,10 +3072,582 @@ end
 
 An active connection with an expiry, a baseline of 150 and a reuse flag shows none of them on the page.
 
+### src/spec/requests/milestone_flow_spec.rb
+<!-- sha: bec1b44aee5b -->
+
+The end-to-end spec for the milestone feature (AC-031): a real signed webhook is posted, the jobs run, a milestone is recorded and Kit is asked to create the tag and tag the subscriber. Kit is WebMock only, and the delivery is the real captured one.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads Rails and the spec setup.
+
+```ruby
+# Slice 3 (CAP-004), AC-031: the whole milestone path through the front door. A signed subscriber.created delivery is
+# posted, the stored event is processed, Milestones::Detector reads Kit's total, records the milestone, and
+# TagMilestoneJob creates the tag once and tags the subscriber. Kit is WebMock only; the delivery is the real capture.
+RSpec.describe "Milestone flow (AC-031)", type: :request do
+  include_context "fake kit env"
+```
+
+`type: :request` gives the group `post`, `response` and the Active Job helpers. The comment lists the whole path from the signed delivery to the tag.
+
+```ruby
+  let(:raw_body) { created_raw_body }
+  let(:subscriber_id) { JSON.parse(raw_body).dig("events", 0, "data", "subscriber", "id") }
+```
+
+`raw_body` is the real captured delivery body, and `subscriber_id` reads the subscriber id out of it with `JSON.parse(...).dig(...)`, a safe way to walk nested hashes and arrays. Lazy `let`s mean each is computed only when an example asks.
+
+```ruby
+  # Posts the delivery and runs the two jobs that matter. only: keeps the delayed RunCheckJob out of the run, because
+  # it would add Kit calls and an incident that this example is not about.
+  def deliver_and_process
+    perform_enqueued_jobs(only: [ ProcessDeliveryJob, TagMilestoneJob ]) do
+      post "/webhooks/kit", params: raw_body, headers: webhook_headers(raw_body)
+    end
+  end
+```
+
+`deliver_and_process` posts the delivery with a valid signature (`webhook_headers`) inside `perform_enqueued_jobs(only: [...])`, which runs exactly those two jobs at once and leaves the rest queued. The comment says why `only:` is used: the delayed `RunCheckJob` would add Kit calls and an incident that this example is not about.
+
+```ruby
+  def stub_tag_flow(total)
+    stub_total(total)
+    list = stub_tags_list(kit_body("tags_list")) # the real list: only days-since-canary, no milestone-reader
+    create = stub_tag_create
+    tag = stub_tag_subscriber(subscriber_id: subscriber_id)
+    [ list, create, tag ]
+  end
+```
+
+`stub_tag_flow(total)` stubs the whole Kit side: the subscriber total, the real tag list (which holds only `days-since-canary`, so the milestone tag is absent), the tag create and the tagging. It returns the three request stubs so the example can count them.
+
+```ruby
+  it "records milestone 100 with its time, creates the milestone-reader tag once and tags the delivery's subscriber, and does nothing more when the delivery repeats" do
+    milestone_connection(baseline: 98)
+    _list, create, tag = stub_tag_flow(100)
+
+    deliver_and_process
+
+    expect(response).to have_http_status(:ok)
+    row = Milestone.sole
+    expect(row).to have_attributes(threshold: 100, kit_subscriber_id: subscriber_id)
+    expect(row.created_at).to be_within(1.minute).of(Time.current)
+    expect(row.tagged_at).to eq(Time.utc(2026, 12, 2, 10, 0, 6))
+    expect(create.with(body: { "name" => "milestone-reader" }.to_json)).to have_been_requested.once
+    expect(tag).to have_been_requested.once
+    expect(RunCheckJob).to have_been_enqueued.with("milestone_correctness")
+
+    deliver_and_process # QA-03: the same event id is a no-op
+
+    expect(Milestone.count).to eq(1)
+    expect(create).to have_been_requested.once
+    expect(tag).to have_been_requested.once
+    expect(WebhookEvent.count).to eq(1)
+  end
+```
+
+AC-031: the baseline is 98 and the total is 100. After one delivery the response is 200, one `Milestone` exists for the delivery's own subscriber, its time is near now, its `tagged_at` is Kit's time, the tag was created once with the right name and the subscriber was tagged once. A delayed correctness run is queued. Then the same delivery is posted again (QA-03: the same Kit event id is a no-op): there is still one milestone, one create and one tag, and one stored event.
+
+```ruby
+  it "records no milestone and makes no tag call when the baseline is already 100" do
+    milestone_connection(baseline: 100)
+    _list, create, tag = stub_tag_flow(100)
+
+    deliver_and_process
+
+    expect(Milestone.count).to eq(0)
+    expect(create).not_to have_been_requested
+    expect(tag).not_to have_been_requested
+    expect(WebhookEvent.sole.processed_at).to be_present
+  end
+end
+```
+
+With a baseline of 100 and a total of 100 nothing is recorded and Kit is never asked to create or tag, but the event is still marked processed.
+
+### src/spec/services/milestones/detector_spec.rb
+<!-- sha: 36f5434988d2 -->
+
+Specs for `Milestones::Detector` (AC-030): the milestone rule, errors, privacy and the two-events-at-once guarantee. Kit is faked with WebMock, and the total is usually handed straight in so that the examples test the rule, not HTTP.
+
+```ruby
+require "rails_helper"
+```
+
+`require "rails_helper"` loads the Rails test setup.
+
+```ruby
+# Slice 3 (CAP-004), AC-030: Milestones::Detector, the real CON-days-since-003 section 2.4 rule, I-10 and QA-04.
+# A milestone is recorded for every manifest threshold m with baseline < m <= the Kit total, once, and only the insert
+# that wins the unique index enqueues the tag job. Kit is WebMock only. Totals are mostly handed in through client:
+# (a FixedTotal), so the examples are about the rule and not about HTTP.
+RSpec.describe Milestones::Detector, type: :job do
+  include_context "fake kit env"
+```
+
+`type: :job` is only there so the group gets Active Job's test helpers (`have_been_enqueued`, `enqueued_jobs`, `perform_enqueued_jobs`). `include_context "fake kit env"` loads a shared setup with fake Kit client id and secret and WebMock on, so nothing real is touched.
+
+```ruby
+  # A client that only knows the total. A plain object, not a double, because the threaded examples share it.
+  FixedTotal = Struct.new(:total) do
+    def subscriber_total = total
+  end
+```
+
+`FixedTotal` is a tiny stand-in for the Kit client that only knows `subscriber_total`. `Struct.new(:total) do ... end` makes a class with one field and lets the block add a method. It is a real object, not a test double, because the threaded examples below share it, and doubles do not work across threads. `def subscriber_total = total` is a one-line method.
+
+```ruby
+  let(:now) { Time.utc(2026, 12, 2, 10, 0, 0) }
+  let(:thresholds) { Canary::Manifest.milestones }
+```
+
+`let` defines a value that is made on first use in each example. `now` is a fixed instant, and `thresholds` reads the real manifest, so the specs follow the contract and not a copy of its numbers.
+
+```ruby
+  before { travel_to(now) }
+```
+
+`travel_to` freezes the clock at `now` for each example, so `created_at` and the 11-minute delay can be compared exactly.
+
+```ruby
+  # One connection with the given baseline; any earlier one is removed so a loop can start again.
+  def connect_with(baseline, **attributes)
+    KitConnection.delete_all
+    milestone_connection(baseline: baseline, **attributes)
+  end
+```
+
+`connect_with(baseline)` replaces any stored connection with one at that baseline. `KitConnection.delete_all` first lets a loop in a property example start again.
+
+```ruby
+  def detect(total, event: make_subscriber_event, **options)
+    described_class.call(event, client: FixedTotal.new(total), **options)
+  end
+```
+
+`detect(total, event:)` calls the real detector with a `FixedTotal`. `event: make_subscriber_event` is a default that is evaluated each call, so each call gets a fresh event unless one is passed.
+
+```ruby
+  def recorded = Milestone.order(:threshold).pluck(:threshold)
+```
+
+`recorded` is the sorted list of thresholds that have a row. `pluck` returns plain values.
+
+```ruby
+  describe "recording (D1 to D6)" do
+```
+
+A group for the normal recording rules.
+
+```ruby
+    it "D1 records milestone 100 with the event's subscriber when the total goes from 98 to 100, and queues one tag job and one delayed correctness run" do
+      connection = connect_with(98)
+
+      detect(100)
+
+      row = Milestone.sole
+      expect(row).to have_attributes(kit_connection_id: connection.id, threshold: 100, kit_subscriber_id: MilestoneHelpers::SUBSCRIBER_ID, tagged_at: nil)
+      expect(row.created_at).to be_within(1.second).of(now)
+      expect(row.updated_at).to be_within(1.second).of(now)
+      expect(TagMilestoneJob).to have_been_enqueued.exactly(:once).with(row.id)
+      expect(RunCheckJob).to have_been_enqueued.exactly(:once).with("milestone_correctness").at(now + 11.minutes)
+    end
+```
+
+D1, the main case. A baseline of 98 and a total of 100 records milestone 100 for this event's subscriber, with `tagged_at` empty. The times must equal the frozen `now`, which proves the explicit timestamps work. One tag job is queued with the row id, and one `milestone_correctness` run is queued exactly 11 minutes later (`.at(now + 11.minutes)`). `Milestone.sole` returns the only row or raises.
+
+```ruby
+    it "D2 (I-10) gives a baseline of 150 no row for 100, at totals 150, 999 and 1000, and the 1000 row appears at 1000" do
+      connect_with(150)
+
+      detect(150)
+      detect(999)
+      expect(recorded).to eq([])
+
+      detect(1000)
+      expect(recorded).to eq([ 1000 ])
+    end
+```
+
+D2 is the baseline rule: with a baseline of 150, totals of 150 and 999 give nothing, and 1000 gives a row for 1000 only. A baseline above 100 never earns 100.
+
+```ruby
+    it "D2 does not record a threshold equal to the baseline, and does record it for a baseline one below" do
+      connect_with(100)
+      detect(100)
+      expect(recorded).to eq([])
+
+      connect_with(99)
+      detect(100)
+      expect(recorded).to eq([ 100 ])
+    end
+```
+
+The boundary: a baseline of exactly 100 earns no row at a total of 100, and a baseline of 99 does. The comparison is strictly greater.
+
+```ruby
+    it "D3 records nothing, queues nothing and makes one Kit read when the total is below the next threshold" do
+      connect_with(98)
+      reader = instance_double(Kit::Client, subscriber_total: 99)
+
+      described_class.call(make_subscriber_event, client: reader)
+
+      expect(reader).to have_received(:subscriber_total).once
+      expect(Milestone.count).to eq(0)
+      expect(enqueued_jobs).to be_empty
+    end
+```
+
+D3: a total of 99 is below the next threshold. `instance_double(Kit::Client, subscriber_total: 99)` is a strict test double that only allows methods the real class has. The detector makes exactly one read and records and queues nothing.
+
+```ruby
+    it "D4 records one row per threshold for a burst (50 to 1500), all with this event's subscriber, and queues three tag jobs and one correctness run" do
+      connect_with(50)
+
+      detect(1500)
+
+      expect(Milestone.order(:threshold).pluck(:threshold, :kit_subscriber_id)).to eq(thresholds.sort.map { |m| [ m, MilestoneHelpers::SUBSCRIBER_ID ] })
+      expect(enqueued_jobs.count { |job| job[:job] == TagMilestoneJob }).to eq(3)
+      expect(enqueued_jobs.count { |job| job[:job] == RunCheckJob }).to eq(1)
+    end
+```
+
+D4, a burst: a list that jumps from 50 to 1500 passes 100, 1000 and 1337 at once. The expected pairs are built from the manifest, and all three rows carry this event's subscriber. Three tag jobs are queued, and only one correctness run, not three.
+
+```ruby
+    it "D5 makes no Kit call and does not touch the token manager when every threshold is at or below the baseline" do
+      connect_with(1337)
+      allow(Kit::TokenManager).to receive(:fresh_token)
+
+      described_class.call(make_subscriber_event)
+
+      expect(kit_requests).not_to have_been_made
+      expect(Kit::TokenManager).not_to have_received(:fresh_token)
+    end
+```
+
+D5: with a baseline of 1337 nothing is pending, so there is no Kit call and the token manager is not asked for a token. `allow(...).to receive(:fresh_token)` and `not_to have_received` prove that.
+
+```ruby
+    it "D5 makes no Kit call either when every pending threshold already has its row" do
+      connection = connect_with(50)
+      thresholds.each { |m| Milestone.create!(kit_connection_id: connection.id, threshold: m, kit_subscriber_id: 1, tagged_at: now) }
+
+      described_class.call(make_subscriber_event)
+
+      expect(kit_requests).not_to have_been_made
+    end
+```
+
+D5, second case: every threshold already has a row, so again no Kit call happens. This is what keeps a busy list cheap once the milestones are done.
+
+```ruby
+    it "D5 raises nothing and sends nothing for a lost connection when nothing is pending" do
+      connect_with(1337, status: "lost")
+
+      expect { described_class.call(make_subscriber_event) }.not_to raise_error
+      expect(kit_requests).not_to have_been_made
+    end
+```
+
+D5, third case: a connection marked lost would normally raise, but with nothing pending the detector never needs a token, so it stays quiet and sends nothing.
+
+```ruby
+    it "D6 (sequential repeat) adds no row and no job when a second event reads the same total after the row exists" do
+      connect_with(98)
+
+      detect(100)
+      detect(100, event: make_subscriber_event(subscriber_id: 7))
+
+      expect(Milestone.sole.kit_subscriber_id).to eq(MilestoneHelpers::SUBSCRIBER_ID)
+      expect(enqueued_jobs.count { |job| job[:job] == TagMilestoneJob }).to eq(1)
+      expect(enqueued_jobs.count { |job| job[:job] == RunCheckJob }).to eq(1)
+    end
+```
+
+D6: a second event that reads the same total after the row exists adds no row and queues no more jobs. The first event's subscriber stays on the row.
+
+```ruby
+    it "D11 keeps a row that was recorded and re-tags nothing when the total later falls (a deletion)" do
+      connect_with(98)
+      detect(1000)
+      first_jobs = enqueued_jobs.size
+
+      detect(150, event: make_subscriber_event(subscriber_id: 8))
+
+      expect(recorded).to eq([ 100, 1000 ])
+      expect(enqueued_jobs.size).to eq(first_jobs)
+    end
+```
+
+D11: the total later falls (someone deletes subscribers). The recorded rows stay and nothing is tagged again.
+
+```ruby
+    it "reads the total with the connection's own access token when no client is handed in" do
+      connect_with(98)
+      stub = stub_request(:get, KitOauthHelpers::TOTAL_URL).with(headers: { "Authorization" => "Bearer access-old" })
+        .to_return(status: 200, body: total_body(100).to_json)
+
+      described_class.call(make_subscriber_event)
+
+      expect(stub).to have_been_requested.once
+      expect(recorded).to eq([ 100 ])
+    end
+  end
+```
+
+With no client passed in, the detector builds the real one from the stored token. The stub only matches a request carrying `Authorization: Bearer access-old`, so the example proves the right token was sent.
+
+```ruby
+  describe "errors (D8)" do
+    before { connect_with(98) }
+
+    {
+```
+
+A group for failures. A `before` connects with baseline 98.
+
+```ruby
+      "429" => [ { status: 429, body: "" }, Kit::RateLimited ],
+      "503" => [ { status: 503, body: "" }, Kit::Unavailable ],
+      "a timeout" => [ :timeout, Kit::Unavailable ],
+      "a body without total_count (seeded drift)" => [ { status: 200, body: { subscribers: [], pagination: { has_next_page: false, end_cursor: nil, per_page: 1 } }.to_json }, Kit::ShapeDrift ]
+    }.each do |name, (answer, error_class)|
+```
+
+A table of four Kit failures: 429, 503, a timeout and a 200 answer with no `total_count` (a seeded shape drift). Each is a hash entry of name to `[answer, error class]`, and the block parameters `|name, (answer, error_class)|` unpack the pair.
+
+```ruby
+      it "raises #{error_class} and records nothing when the total call answers #{name}" do
+        stub = stub_request(:get, KitOauthHelpers::TOTAL_URL)
+        answer == :timeout ? stub.to_timeout : stub.to_return(**answer)
+
+        expect { described_class.call(make_subscriber_event) }.to raise_error(error_class)
+
+        expect(Milestone.count).to eq(0)
+        expect(enqueued_jobs).to be_empty
+      end
+    end
+```
+
+One generated example per row: the error escapes unchanged, so `ProcessDeliveryJob` can retry, and nothing is written and nothing queued. `to_timeout` makes WebMock raise a timeout. `to_return(**answer)` spreads the hash into keywords.
+
+```ruby
+    it "raises Kit::NotConnected when there is no connection, and Kit::ConnectionLost, with no Kit call, when the connection is lost" do
+      KitConnection.update_all(status: "lost")
+      expect { described_class.call(make_subscriber_event) }.to raise_error(Kit::ConnectionLost)
+      KitConnection.delete_all
+      expect { described_class.call(make_subscriber_event) }.to raise_error(Kit::NotConnected)
+
+      expect(kit_requests).not_to have_been_made
+    end
+```
+
+A lost connection raises `Kit::ConnectionLost` with no Kit call, and no connection at all raises `Kit::NotConnected`.
+
+```ruby
+    it "logs one line with ids only and does nothing else for an event with no subscriber id" do
+      reader = instance_double(Kit::Client, subscriber_total: 100)
+      event = WebhookEvent.create!(kit_event_id: "evt-no-subscriber", event_type: "subscriber.created", delivery_id: 1, subscriber_id: nil)
+
+      log = captured_log { described_class.call(event, client: reader) }
+
+      expect(reader).not_to have_received(:subscriber_total)
+      expect(Milestone.count).to eq(0)
+      expect(log.lines.grep(/evt-no-subscriber/).size).to eq(1)
+      expect(log).not_to match(/\b100\b|1000|1337/) # threshold-free
+    end
+  end
+```
+
+An event with no subscriber id: the double must not be asked for a total, no row is written, and exactly one log line mentions the event id. The last line checks that the log holds no threshold numbers.
+
+```ruby
+  describe "privacy (D12)" do
+```
+
+A privacy group.
+
+```ruby
+    it "writes no token, no Kit body and no name to the whole log across a record, a skip and a failed read" do
+      connect_with(98)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return({ status: 200, body: total_body(100).to_json }, { status: 503, body: "internal Kit-said-LEAKWORD" })
+      silent = WebhookEvent.create!(kit_event_id: "evt-silent", event_type: "subscriber.created", delivery_id: 1, subscriber_id: nil)
+
+      log = captured_log do
+        described_class.call(make_subscriber_event) # records 100
+        described_class.call(silent) # skipped: no subscriber id
+        expect { described_class.call(make_subscriber_event(subscriber_id: 9)) }.to raise_error(Kit::Unavailable)
+      end
+
+      expect(log).not_to include("access-old", "refresh-old", "Bearer", "LEAKWORD", "Canary", "canary@example.com")
+    end
+  end
+```
+
+Runs a record, a skip and a failed read inside `captured_log`, which collects everything written to the Rails logger. The failed read answers a 503 whose body contains a made-up word. Afterwards the log must hold no token, no `Bearer`, no part of Kit's body and no name.
+
+```ruby
+  # AC-030 and the two-thread rule of CON-003 section 2.4 (QA-04). These groups run without the wrapping test
+  # transaction, because a thread has its own database connection and cannot see rows that a still-open transaction
+  # has not committed. They clean up by hand. D7 and its guard are plain examples, so a run that leaves out the property
+  # examples still has the race check. D10 carries its own :property tag.
+  describe "two events at once" do
+    self.use_transactional_tests = false
+
+    after do
+      Milestone.delete_all
+      KitConnection.delete_all
+      WebhookEvent.delete_all
+      clear_enqueued_jobs
+    end
+```
+
+A group for real concurrency. `self.use_transactional_tests = false` turns off the usual wrapping test transaction, because a thread has its own database connection and cannot see rows a still-open transaction has not committed. The group has no `:property` tag on purpose. D7 is a plain race check, and a fast run that leaves out the property examples (`--tag ~property`) must still run it. Only D10 below carries the tag. The `after` block deletes everything by hand.
+
+```ruby
+    # Runs each block in its own thread, released together, inside the Rails executor. A thread that is stuck fails the
+    # example after 20 s instead of hanging the run.
+    def run_together(blocks)
+      gate = Queue.new
+      threads = blocks.map do |block|
+        Thread.new do
+          gate.pop
+          Rails.application.executor.wrap { block.call }
+        end
+      end
+      blocks.size.times { gate << :go }
+      threads.each { |thread| raise "a detector thread did not finish in 20 s" unless thread.join(20) }
+    end
+```
+
+`run_together` starts one thread per block, makes them all wait on a `Queue`, releases them together, and joins them. `Rails.application.executor.wrap` gives each thread a proper Rails context. `thread.join(20)` returns `nil` after 20 seconds, so a stuck thread fails the example instead of hanging the run.
+
+```ruby
+    it "D7 records exactly one row and queues exactly one tag job when two events read the same total at once (10 rounds)" do
+      10.times do |round|
+        Milestone.delete_all
+        clear_enqueued_jobs
+        connect_with(98)
+        events = [ make_subscriber_event(subscriber_id: 1), make_subscriber_event(subscriber_id: 2) ]
+
+        run_together(events.map { |event| -> { described_class.call(event, client: FixedTotal.new(100)) } })
+
+        expect(Milestone.count).to eq(1), "round #{round}"
+        expect(enqueued_jobs.count { |job| job[:job] == TagMilestoneJob }).to eq(1), "round #{round}"
+        WebhookEvent.delete_all
+      end
+    end
+```
+
+D7: two events read the same total at the same moment, ten times over. Each round must produce exactly one row and exactly one tag job. The unique index decides the winner, and only the winner queues a job.
+
+```ruby
+    it "D7 guard: a check-then-insert version of the same step queues the tag job twice, so the example above can tell" do
+      connect_with(98)
+      ready = Queue.new
+      release = Queue.new
+      naive = lambda do |connection_id|
+        next if Milestone.exists?(kit_connection_id: connection_id, threshold: 100)
+
+        ready << :checked # both threads have looked and seen nothing before either one inserts
+        release.pop
+        Milestone.insert_all([ { kit_connection_id: connection_id, threshold: 100, kit_subscriber_id: 1 } ])
+        TagMilestoneJob.perform_later(0)
+      end
+      connection_id = KitConnection.current.id
+      threads = 2.times.map { Thread.new { Rails.application.executor.wrap { naive.call(connection_id) } } }
+      2.times { ready.pop }
+      2.times { release << :go }
+      threads.each { |thread| raise "a guard thread did not finish in 20 s" unless thread.join(20) }
+
+      expect(Milestone.count).to eq(1) # the index still keeps one row ...
+      expect(enqueued_jobs.count { |job| job[:job] == TagMilestoneJob }).to eq(2) # ... but both threads queued the job
+    end
+```
+
+D7 guard: proof that the example above could fail. A deliberately naive version first checks `exists?` and then inserts, and both threads look before either inserts. The index still keeps one row, but both queue the job, so two tag jobs are found. That is the bug the real detector avoids. `thread.join(20)` answers `nil` when a thread is still running after 20 seconds, so the line raises on `nil` and a stuck thread fails the example instead of letting it carry on and report a wrong count.
+
+```ruby
+    # AC-030, two threads: the same oracle as the single-thread property, with the events split over two threads.
+    it "D10 property (AC-030, Random.new(1), 15 cases): two threads give the same rows and one tag request per row", :property do
+      rng = Random.new(1)
+      15.times do |case_number|
+        baseline = rng.rand(0..1500)
+        totals = Array.new(rng.rand(2..6)) { baseline + rng.rand(0..1400) }.sort
+        Milestone.delete_all
+        WebhookEvent.delete_all
+        clear_enqueued_jobs
+        WebMock.reset!
+        connect_with(baseline)
+        stub_tags_list(tags_body([ MilestoneHelpers::MANIFEST_TAG ]))
+        stub_request(:post, %r{/v4/tags/\d+/subscribers/\d+}).to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+        events = totals.each_index.map { |i| make_subscriber_event(subscriber_id: 100 + i) }
+        halves = totals.each_index.partition(&:even?)
+
+        run_together(halves.map { |indexes| -> { indexes.each { |i| described_class.call(events[i], client: FixedTotal.new(totals[i])) } } })
+        perform_enqueued_jobs(only: TagMilestoneJob)
+
+        expected = thresholds.select { |m| baseline < m && m <= totals.max }.sort
+        expect(recorded).to eq(expected), "case #{case_number}: baseline #{baseline} totals #{totals}"
+        expect(a_request(:post, %r{/v4/tags/\d+/subscribers/\d+})).to have_been_made.times(expected.size)
+      end
+    end
+  end
+```
+
+D10: a property example for two threads. A seeded random generator (`Random.new(1)`, so every run is the same) picks 15 baselines and totals. The events are split over two threads, the tag jobs are run, and the rows must equal the thresholds above the baseline and at most the highest total, with exactly one tag request per row.
+
+```ruby
+  # AC-030, the property: for any baseline and any non-decreasing totals, a row exists for m exactly when
+  # baseline < m <= the last total, and each row is tagged exactly once. 200 cases from a fixed seed.
+  describe "the milestone rule as a property", :property do
+    let(:fixed_baselines) { [ 0, 1, 98, 99, 100, 101, 150, 999, 1000, 1336, 1337, 5000 ] }
+```
+
+The main property group, tagged `:property`. `fixed_baselines` lists edge values that must always be tried, around 100, 1000 and 1337.
+
+```ruby
+    it "AC-030 holds for 200 cases (Random.new(1)): rows are exactly the thresholds in (baseline, last total], one tag request each, none at or below the baseline" do
+      rng = Random.new(1)
+      baselines = fixed_baselines + Array.new(188) { rng.rand(0..2000) }
+      tag_any = %r{/v4/tags/\d+/subscribers/\d+}
+
+      baselines.each_with_index do |baseline, case_number|
+        connect_with(baseline)
+        Milestone.delete_all
+        WebMock.reset!
+        clear_enqueued_jobs
+        stub_tags_list(tags_body([ MilestoneHelpers::MANIFEST_TAG ]))
+        stub_request(:post, tag_any).to_return(status: 201, body: kit_body("tags_tag_subscriber").to_json)
+        totals = Array.new(rng.rand(1..6)) { rng.rand(0..5000) }.sort
+        events = totals.each_index.map { |i| WebhookEvent.create!(kit_event_id: "p#{case_number}-#{i}", event_type: "subscriber.created", delivery_id: 1, subscriber_id: 500 + i) }
+
+        perform_enqueued_jobs(only: TagMilestoneJob) do
+          events.each_with_index { |event, i| described_class.call(event, client: FixedTotal.new(totals[i])) }
+        end
+
+        expected = thresholds.select { |m| baseline < m && m <= totals.last }.sort
+        context = "case #{case_number}: baseline #{baseline}, totals #{totals}"
+        expect(recorded).to eq(expected), context
+        expect(a_request(:post, tag_any)).to have_been_made.times(expected.size), context
+        expect(Milestone.untagged.count).to eq(0), context
+        expect(Milestone.where("threshold <= ?", baseline).count).to eq(0), context
+      end
+    end
+  end
+end
+```
+
+AC-030: 200 cases (12 fixed edges and 188 random ones from a fixed seed). For each case the events arrive with growing totals, and the tag jobs run. The rows must be exactly the thresholds in (baseline, last total], each tagged exactly once, nothing left untagged, and no row at or below the baseline. The message `context` is printed on failure, so a failing case can be rebuilt from its numbers.
+
 ### src/spec/spec_helper.rb
 <!-- sha: f5a836d73c93 -->
 
-RSpec's own settings file, as generated. It sets how `expect` and mocks behave. Most of its options are commented out. We have not changed it.
+RSpec's own settings file, as generated. It sets how `expect` and mocks behave. Most of its options are commented out. We changed two lines near the top of the `RSpec.configure` block, both added in Slice 2 and explained after the code: `filter_run_excluding :live` and `fail_if_no_examples`.
 
 ```ruby
 # This file was generated by the `rails generate rspec:install` command. Conventionally, all
@@ -1960,7 +3750,7 @@ RSpec.configure do |config|
 end
 ```
 
-RSpec settings. Slice 2 adds `fail_if_no_examples`, so a run that selects nothing fails instead of passing.
+RSpec settings. Two lines are ours. `config.filter_run_excluding :live` leaves out every example tagged `:live`, because those call the real Kit and only `script/live_checks.sh` may run them. `config.fail_if_no_examples = true` makes a run that selects no example at all (a typo in `-e`, a wrong path) fail instead of passing on nothing. The `=begin ... =end` block at the end is the generated advice, switched off.
 
 ### src/spec/support/fixtures.rb
 <!-- sha: d645d5205dba -->
@@ -2009,6 +3799,291 @@ RSpec.configure { |config| config.include FixtureHelpers }
 ```
 
 Adds these methods to every spec file.
+
+### src/spec/support/milestone_helpers.rb
+<!-- sha: 01b2a48a2a2c -->
+
+Shared helpers for the Slice 3 specs: a connection with a baseline, the WebMock stubs for the Kit tag calls and a stored webhook event. Every body is a real captured fixture with the smallest possible change, and every token is a fake string.
+
+```ruby
+# Helpers for the Slice 3 specs (milestones and the two checks that read them): a connection with a baseline, the Kit
+```
+
+A comment that says what the file is for. A fixture is a real Kit answer saved to disk, so the specs are tied to what Kit really sends, not to what we guess.
+
+```ruby
+# stubs the tag flow talks to, and a stored event. Every stub body is a real fixture with the smallest override.
+# Nothing here reads .env and every token is a fake string.
+module MilestoneHelpers
+```
+
+`module MilestoneHelpers` is a module of helper methods. At the bottom of the file, `RSpec.configure` includes it in every example group, so all specs can call these methods by name.
+
+```ruby
+  TAGS_URL = "https://api.kit.com/v4/tags".freeze
+  MANIFEST_TAG = "milestone-reader".freeze
+  TAG_ID = 26_586_596
+  SUBSCRIBER_ID = 4_412_185_600
+```
+
+Four constants. `TAGS_URL` is the Kit tags endpoint. `MANIFEST_TAG` is the tag name the manifest holds. `TAG_ID` and `SUBSCRIBER_ID` are ids taken from the real captures. `26_586_596` uses underscores as digit separators, which Ruby ignores. `SUBSCRIBER_ID` is over four billion, so the specs also prove nothing truncates it to 32 bits. `.freeze` stops a string from being changed by accident.
+
+```ruby
+  # A connection that is not due for a refresh (30 hours left), so fresh_token makes no Kit call.
+  def milestone_connection(baseline:, **attributes)
+    make_connection(**{ baseline_total: baseline, expires_at: 30.hours.from_now }.merge(attributes))
+  end
+```
+
+`milestone_connection(baseline:, **attributes)` builds a stored Kit connection with the given baseline total through `make_connection`. It sets 30 hours left on the token, so `fresh_token` has no reason to refresh and the specs do not need a token URL stub. `**attributes` collects any other keyword (for example `status: "lost"`), and the `**{ ... }.merge(attributes)` spreads the merged hash back into keywords, with the caller's values winning.
+
+```ruby
+  def total_body(total)
+    kit_body("subscribers_list.total_count").deep_merge("pagination" => { "total_count" => total })
+  end
+
+  def stub_total(total)
+    stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 200, body: total_body(total).to_json)
+  end
+```
+
+`total_body(total)` takes the captured one-subscriber list body and replaces only `pagination.total_count` using `deep_merge`, which merges nested hashes instead of replacing the whole inner hash. `stub_total` turns that into a WebMock stub for the subscribers URL: any GET to it answers 200 with that body.
+
+```ruby
+  # The real tags_list body with the given names, ids counting up from TAG_ID.
+  def tags_body(names, has_next_page: false)
+    body = kit_body("tags_list").deep_dup
+    body["tags"] = names.each_with_index.map { |name, i| { "id" => TAG_ID + i, "name" => name, "created_at" => "2026-11-29T13:58:42Z" } }
+    body["pagination"]["has_next_page"] = has_next_page
+    body
+  end
+```
+
+`tags_body(names, has_next_page:)` takes the real tags list and swaps in the given names. `names.each_with_index.map { |name, i| ... }` builds one tag hash per name, with ids counting up from `TAG_ID`. `deep_dup` copies the fixture first so one example cannot change another's data. `has_next_page` controls whether Kit says the list has another page.
+
+```ruby
+  def stub_tags_list(*bodies)
+    stub_request(:get, TAGS_URL).to_return(*bodies.map { |body| { status: 200, body: body.to_json } })
+  end
+```
+
+`stub_tags_list(*bodies)` stubs `GET /v4/tags`. The star collects several bodies, and `to_return(*list)` makes WebMock answer them in order, one per call and then the last again. Specs use two bodies to model a tag that appears between two lists.
+
+```ruby
+  def stub_tag_create(name: MANIFEST_TAG, status: 201)
+    body = kit_body("tags_create").deep_merge("tag" => { "name" => name })
+    stub_request(:post, TAGS_URL).to_return(status: status, body: body.to_json)
+  end
+```
+
+`stub_tag_create` stubs the `POST /v4/tags` call with the captured create body and a chosen name and status, which lets a spec answer 422 as well as 201.
+
+```ruby
+  def tag_subscriber_url(tag_id: TAG_ID, subscriber_id: SUBSCRIBER_ID)
+    "#{TAGS_URL}/#{tag_id}/subscribers/#{subscriber_id}"
+  end
+```
+
+`tag_subscriber_url` builds the URL for tagging one subscriber with `#{}` interpolation. The ids are plain numbers because the client has already turned them into integers.
+
+```ruby
+  def stub_tag_subscriber(tag_id: TAG_ID, subscriber_id: SUBSCRIBER_ID, tagged_at: "2026-12-02T10:00:06Z")
+    body = kit_body("tags_tag_subscriber").deep_merge("subscriber" => { "id" => subscriber_id, "tagged_at" => tagged_at })
+    stub_request(:post, tag_subscriber_url(tag_id: tag_id, subscriber_id: subscriber_id)).to_return(status: 201, body: body.to_json)
+  end
+```
+
+`stub_tag_subscriber` stubs that URL with a 201 and the captured body, setting the subscriber id and the `tagged_at` Kit reports. The default time is a fixed string, so specs can compare to it exactly.
+
+```ruby
+  # The stubs of the happy path: the tag exists already, and tagging answers 201.
+  def stub_tagging(subscriber_id: SUBSCRIBER_ID, tagged_at: "2026-12-02T10:00:06Z")
+    stub_tags_list(tags_body([ MANIFEST_TAG ]))
+    stub_tag_subscriber(subscriber_id: subscriber_id, tagged_at: tagged_at)
+  end
+```
+
+`stub_tagging` is the happy path in one call: the tag already exists in the list, and tagging answers 201.
+
+```ruby
+  def make_subscriber_event(subscriber_id: SUBSCRIBER_ID, kit_event_id: SecureRandom.uuid)
+    WebhookEvent.create!(kit_event_id: kit_event_id, event_type: "subscriber.created", delivery_id: 1, subscriber_id: subscriber_id)
+  end
+```
+
+`make_subscriber_event` stores a `subscriber.created` webhook event row (ids only) and returns it, with a random UUID as the Kit event id unless one is given. Detector specs hand this row in as the event.
+
+```ruby
+  # The Kit-side call counts of one example, for "exactly one tag request".
+  def tag_requests = a_request(:post, %r{\Ahttps://api\.kit\.com/v4/tags/\d+/subscribers/\d+\z})
+  def kit_requests = a_request(:any, /api\.kit\.com/)
+end
+```
+
+Two WebMock request matchers, as one-line methods. `tag_requests` matches any call that tags a subscriber, and `kit_requests` matches any call to `api.kit.com`. Specs read them as `expect(kit_requests).not_to have_been_made` to prove that no Kit call happened. The regular expression `%r{...}` form lets the slashes in the URL stay unescaped.
+
+```ruby
+RSpec.configure { |config| config.include MilestoneHelpers }
+```
+
+Includes the module into every example group.
+
+### src/spec/tasks/kit_milestone_probe_spec.rb
+<!-- sha: f57353aaa384 -->
+
+Specs for the rake task `kit:milestone_probe` (AC-033), the live proof only the owner runs. Here it is driven with WebMock and fake tokens, so nothing real is touched.
+
+```ruby
+require "rake"
+require "rails_helper"
+```
+
+`require "rake"` loads the rake library, and `require "rails_helper"` loads Rails.
+
+```ruby
+# AC-033 (live, should): kit:milestone_probe is built here and only ever run by the owner. These examples drive it with
+# WebMock and fake tokens, so nothing real is touched. The task must refuse unless LIVE_MILESTONE_OK=1, tag only a
+# subscriber whose first name is Canary and whose state is active, and print four key=value lines and no token.
+RSpec.describe "kit:milestone_probe" do
+  include_context "fake kit env"
+```
+
+The comment lists the three rules under test: the task refuses unless `LIVE_MILESTONE_OK=1`, it tags only a subscriber whose first name is Canary and whose state is active, and it prints four `key=value` lines and no token.
+
+```ruby
+  before(:all) { Rails.application.load_tasks unless Rake::Task.task_defined?("kit:milestone_probe") }
+
+  before { milestone_connection(baseline: 98) }
+```
+
+`before(:all)` runs once. `Rails.application.load_tasks` registers the rake tasks (unless they are already defined). A normal `before` stores a connection with baseline 98.
+
+```ruby
+  def run_task(env = {})
+    task = Rake::Task["kit:milestone_probe"]
+    task.reenable
+    output = StringIO.new
+    original = $stdout
+    $stdout = output
+    status = nil
+    begin
+      with_env(env) { task.invoke }
+    rescue SystemExit => e
+      status = e.status
+    ensure
+      $stdout = original
+    end
+    [ output.string, status ]
+  end
+```
+
+`run_task(env)` runs the task and returns its printed text and exit status. It calls `task.reenable` so the same task can be invoked again, swaps `$stdout` for a `StringIO` to capture what `puts` prints, and wraps the call in `with_env` (a helper that sets environment variables for a block). `exit 1` inside a task raises `SystemExit`, which is caught and its `status` returned. The `ensure` puts the real `$stdout` back whatever happens.
+
+```ruby
+  # The captured subscribers_list body holds no subscribers (the account is empty), so one is written by hand with the
+  # fields the probe reads. The envelope (pagination) is the captured one.
+  def subscribers_body(first_name: "Canary", state: "active", has_next_page: false)
+    body = kit_body("subscribers_list").deep_dup
+    body["subscribers"] = [ { "id" => MilestoneHelpers::SUBSCRIBER_ID, "first_name" => first_name, "state" => state, "created_at" => "2026-11-29T13:58:45Z" } ]
+    body["pagination"]["has_next_page"] = has_next_page
+    body
+  end
+```
+
+The captured subscribers list holds no subscribers (the account is empty), so one is written by hand with the fields the probe reads plus the required `created_at`. The captured envelope is kept, so the shape check still passes. The comment says so.
+
+```ruby
+  def stub_subscribers(body) = stub_request(:get, "https://api.kit.com/v4/subscribers").to_return(status: 200, body: body.to_json)
+```
+
+`stub_subscribers` stubs the subscribers endpoint with that body.
+
+```ruby
+  it "refuses without LIVE_MILESTONE_OK=1, exits 1 and sends nothing to Kit" do
+    out, status = run_task("LIVE_MILESTONE_OK" => nil)
+
+    expect(out).to include("LIVE_MILESTONE_OK=1")
+    expect(status).to eq(1)
+    expect(kit_requests).not_to have_been_made
+  end
+```
+
+Without the variable the task prints a message naming `LIVE_MILESTONE_OK=1`, exits with 1 and sends nothing to Kit. `with_env` given `nil` removes the variable.
+
+```ruby
+  it "refuses for any other value than 1" do
+    _out, status = run_task("LIVE_MILESTONE_OK" => "yes")
+
+    expect(status).to eq(1)
+    expect(kit_requests).not_to have_been_made
+  end
+```
+
+Any other value, such as `yes`, is also a refusal. Only the exact string `1` counts.
+
+```ruby
+  it "prints total_count, subscriber_id, tag_id and tagged_at after tagging the first active canary, and never a token" do
+    stub_total(2)
+    stub_subscribers(subscribers_body)
+    stub_tags_list(tags_body([ "milestone-reader" ]))
+    tag = stub_tag_subscriber
+
+    out, status = run_task("LIVE_MILESTONE_OK" => "1")
+
+    expect(status).to be_nil
+    expect(out.lines.map(&:chomp)).to eq([ "total_count=2", "subscriber_id=#{MilestoneHelpers::SUBSCRIBER_ID}", "tag_id=#{MilestoneHelpers::TAG_ID}", "tagged_at=2026-12-02T10:00:06Z" ])
+    expect(tag).to have_been_requested.once
+    expect(out).not_to include("access-old", "refresh-old", "Bearer", "@")
+  end
+```
+
+With the opt-in and a Canary subscriber on the first page, the task prints exactly four lines in order and tags the subscriber once. The output must hold no token, no `Bearer` and no `@`.
+
+```ruby
+  it "exits 1 with 'no canary subscriber' and tags nobody when the first page holds no active Canary (even when there is a next page)" do
+    stub_total(2)
+    stub_subscribers(subscribers_body(first_name: "Reader", has_next_page: true))
+    tag = stub_tag_subscriber
+
+    out, status = run_task("LIVE_MILESTONE_OK" => "1")
+
+    expect(status).to eq(1)
+    expect(out).to include("no canary subscriber")
+    expect(tag).not_to have_been_requested
+    expect(a_request(:post, /api\.kit\.com/)).not_to have_been_made
+  end
+```
+
+The first page has no active Canary (the first name is Reader), even though there is a next page. The task prints that there is no canary subscriber, exits 1 and sends no POST at all, so it never tags a real reader.
+
+```ruby
+  it "does not tag a Canary whose state is not active" do
+    stub_total(2)
+    stub_subscribers(subscribers_body(state: "cancelled"))
+
+    out, status = run_task("LIVE_MILESTONE_OK" => "1")
+
+    expect(status).to eq(1)
+    expect(out).to include("no canary subscriber")
+  end
+```
+
+A Canary who is `cancelled` is not tagged either.
+
+```ruby
+  it "exits 1 and prints the error class, not Kit's words, when a Kit call fails" do
+    stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 429, body: "")
+
+    out, status = run_task("LIVE_MILESTONE_OK" => "1")
+
+    expect(status).to eq(1)
+    expect(out).to include("Kit::RateLimited")
+    expect(out).not_to include("access-old")
+  end
+end
+```
+
+If a Kit call fails (a 429 on the total), the task prints the class name `Kit::RateLimited` and exits 1, and shows no token.
 
 ### src/spec/tasks/kit_ping_spec.rb
 <!-- sha: b7e326d40c1e -->
@@ -2240,17 +4315,92 @@ Review fix 5 change: both CSRF examples now assert the exception class, `ActionC
 Evaluator fix change: a new group, "the order of the checks", proves the password is asked before the token. With the forgery check on, a PATCH with no password and no token gets 401, and so does one with a wrong password. The right password and no token gets 422 with `InvalidAuthenticityToken`. The right password with the token read from the `/admin` page gets 200 and classifies the incident. In every refused case the incident is unchanged and, for the 401 cases, no token exception was raised at all.
 
 ### src/spec/jobs/process_delivery_job_spec.rb
-<!-- sha: c3eea796be98 -->
+<!-- sha: 3503e1450765 -->
 
 Tests `ProcessDeliveryJob` and idempotency (I-05, QA-03) and holds the property test for AC-021. The handlers are replaced with spies (`allow(Milestones::Detector).to receive(:call) { ... }`), which record each call. The job is the thing under test, not the handlers.
 
 - **Dispatch.** `subscriber.created` calls the detector then the round trip, once, with the row (`.ordered`). A tag event calls neither. An unknown type calls neither, is kept, and is logged once per type per run. An id with no row is ignored.
 - **Running twice** calls the handlers zero more times, because of the `processed_at` guard.
-- **A handler that raises.** The job raises, `processed_at` stays `nil` for that event and the next one, and no handler runs for the second event. After the fault is removed a re-run calls the detector once for each, and a third run calls nothing. Another example checks the job has no `retry_on`.
+- **A handler that raises.** The job raises, `processed_at` stays `nil` for that event and the next one, and no handler runs for the second event. After the fault is removed a re-run calls the detector once for each, and a third run calls nothing. In Slice 1 another example checked that the job has no `retry_on`; Part B replaced it (see below).
 - **Through the endpoint.** The same delivery posted twice, and one event id arriving in two different deliveries, each give one row and one handler call.
 - **The property test** (tagged `:property`). `Random.new(1)` is a random generator with a fixed seed that only this test uses (passed to `rand` and `sample`), so the run is the same every time and the global generator is left alone. It runs 250 cases. Each case makes a pool of 10 ids with a fixed type each, builds 1 to 8 deliveries of 1 to 5 events drawn from the pool (so ids repeat inside and across deliveries), posts each signed, and performs the queued jobs after every post or, half of the time, all at the end. Checks: one row per distinct id, the `received` totals add up to the number of distinct ids, `duplicates` equals events sent minus distinct ids, and each `subscriber.created` id has exactly one detector call and one round-trip call, while other types have none. A plain `250.times` loop does the job of a property-testing library.
 
 Review fix 1 change: the property test now runs 200 cases (it was more), each with 1 to 5 deliveries, from `Random.new(1)`. That keeps the case count above the brief's 200 and the run time down.
+
+**Part B change: the job now retries, for two errors only.** The old example "does not retry by itself" (the job's `rescue_handlers` list is empty) was replaced by four examples, because the frozen contract (CON-days-since-001 section 7) says the job retries when Kit does not answer, and `KitRetry` now does that.
+
+```ruby
+    it "retries Kit rate limit and outage errors only, nothing else (KitRetry)" do
+      expect(described_class.rescue_handlers.map(&:first)).to contain_exactly("Kit::RateLimited", "Kit::Unavailable")
+    end
+```
+
+`rescue_handlers` is the list of `rescue_from` rules a job class holds, each as a pair of the error class name and a handler. `map(&:first)` takes the names. The job must handle exactly `Kit::RateLimited` and `Kit::Unavailable`, which are the two errors waiting can heal. `contain_exactly` ignores order but not extra or missing names.
+
+```ruby
+    it "queues a retry, and leaves the event unprocessed, when the Detector raises Kit::RateLimited or Kit::Unavailable" do
+      [ Kit::RateLimited.new("slow down", retry_after: 30), Kit::Unavailable.new("Kit answered 503", status: 503) ].each do |error|
+        event = make_event
+        allow(Milestones::Detector).to receive(:call).and_raise(error)
+
+        expect { described_class.perform_now([ event.kit_event_id ]) }.not_to raise_error
+
+        expect(event.reload.processed_at).to be_nil
+        expect(described_class).to have_been_enqueued.with([ event.kit_event_id ])
+        clear_enqueued_jobs
+      end
+    end
+```
+
+For each of the two errors the detector is replaced by a stub that raises it (`allow(...).to receive(:call).and_raise(error)`). Running the job must not raise, because `KitRetry` caught the error. The event stays unprocessed (`processed_at` is `nil`), and one new run of the same job with the same event ids is queued. `clear_enqueued_jobs` empties the test queue between the two loops.
+
+```ruby
+    it "does not retry any other error: it raises, so the job lands in the failed table" do
+      event = make_event
+      allow(Milestones::Detector).to receive(:call).and_raise(Kit::Unauthorized.new("no", status: 401))
+
+      expect { described_class.perform_now([ event.kit_event_id ]) }.to raise_error(Kit::Unauthorized)
+      expect(described_class).not_to have_been_enqueued
+    end
+```
+
+A 401 is not healed by waiting, so the error escapes and nothing is queued. In production that puts the job in Solid Queue's failed table, where /admin shows it.
+
+```ruby
+    # Review M2: Kit's 401 text can hold a name or an email, and Active Job writes the error message to the log.
+    it "keeps Kit's error text out of the log and out of the raised error, as TagMilestoneJob does" do
+      event = make_event
+      allow(Milestones::Detector).to receive(:call).and_raise(Kit::Unauthorized.new("Kit-said-LEAKWORD owner@example.org", status: 401))
+
+      log = captured_log do
+        expect { described_class.perform_now([ event.kit_event_id ]) }.to raise_error(Kit::Unauthorized) { |error| expect(error.message).not_to include("LEAKWORD") }
+      end
+
+      expect(log).not_to include("LEAKWORD", "owner@example.org")
+    end
+```
+
+The Detector is replaced by a stub that raises a `Kit::Unauthorized` whose message holds a made-up word and an email, the way a real 401 body could. `captured_log` collects everything written to the Rails log while the block runs. The job must still raise a `Kit::Unauthorized` (so it reaches the failed table), but `raise_error(...) { |error| ... }` also gets the error that was raised, and its message must not hold the word. After the block the log must hold neither the word nor the email. This is the same promise `TagMilestoneJob` had, now shared through `KitRetry`.
+
+```ruby
+    it "runs only the rows that are still unprocessed when a retry comes (the first event is not handled twice)" do
+      first = make_event
+      second = make_event
+      attempts = 0
+      allow(Milestones::Detector).to receive(:call) do |event|
+        calls << [ :detector, event.kit_event_id ]
+        raise Kit::Unavailable.new("Kit answered 503", status: 503) if event == second && (attempts += 1) == 1
+      end
+
+      described_class.perform_now([ first.kit_event_id, second.kit_event_id ]) # first done, second raised and queued a retry
+      described_class.perform_now([ first.kit_event_id, second.kit_event_id ]) # the retry
+
+      expect(calls.select { |kind, _| kind == :detector }.map(&:last)).to eq([ first.kit_event_id, second.kit_event_id, second.kit_event_id ])
+      expect([ first, second ].map { |e| e.reload.processed_at }).to all(be_present)
+    end
+```
+
+This is what makes the retry safe. Two events arrive together. The stub raises 503 for the second event on its first attempt only (`attempts += 1` counts the tries, and `&&` makes the raise conditional). The first run handles the first event and marks it processed, then fails on the second. The second run is the retry with the same ids, and it must skip the first event, which is already processed, and handle only the second. The recorded calls must read first, second, second: three handler calls, not four. At the end both events are processed. `calls` is a list the spec fills in so the order of calls can be compared. `all(be_present)` checks every item in a list.
 
 ### src/spec/performance/webhook_latency_spec.rb
 <!-- sha: 92d0f82e00ce -->
@@ -2260,7 +4410,7 @@ The latency check, AS QA-01 and AC-022. The first example builds 50 deliveries o
 The limits are `let` values, not constants, so they do not leak into other specs. The two helpers `percentile` (nearest rank: `sorted[(fraction * n).ceil - 1]`) and `verdict` are shared. The second example is the proof that the check can fail: it replaces `Webhooks::Ingest.call` with a stub that sleeps 1.1 seconds, posts 3 deliveries, and asserts the verdict is `:fail`. That is cheap (about 4 seconds), unlike a stub sleeping per insert, which would take two minutes.
 
 ### src/spec/architecture/privacy_spec.rb
-<!-- sha: cb529de9c625 -->
+<!-- sha: a9c953d7fbb6 -->
 
 QA-07 and I-07: no email, name, fields, payload or raw body is stored. `forbidden_column?` holds the rule (a name matching `email`, `payload`, `raw_body` or `first_name`, or exactly `fields`) so the real check and its self-test use the same code. One example checks that the parameter log filter hides `first_name`, `fields` and an email key. One example scans every column of every table in the database. One checks the rule on sample names. One pins `webhook_events` to exactly the contract's columns plus `id` and the timestamps. The last posts the real fixture (which holds `canary@example.com` and `Canary2`, and the example first asserts that) and checks that the stored rows, as JSON, hold neither, nor anything that looks like an email. The part of QA-07 that scans `CheckRun.evidence` is added in Slice 4, when that table exists.
 
@@ -2318,6 +4468,45 @@ end
 ```
 
 Part (b). The three comment lines explain why it exists: the scenario above stores no email at all, so it proves little about what the board would show. This group stores a dirty incident on purpose. `describe ... do` opens a named group and `it ... do` one example. `Incident.create!` saves a row through the model, so the model's `before_save` masks the evidence and the note on the way in. The note has a bearer token and an email, and the evidence has an email in a sentence and an `access_token` key. `get "/"` and then `Nokogiri::HTML(response.body)` turn the page into a document you can query. The next two lines keep the raw HTML text and read `/incidents.json`. `page.at_css("li.incident details pre").text` finds the evidence block of the first incident and takes its text. The `include` lines say the block shows the masked forms `x@example.com` and `<redacted>`. The `[ html, json ].each` loop then checks both bodies: the real email address is absent, the token is absent, and `emails_in` finds nothing that is not the masked form. The last `expect` parses the JSON and checks that no incident has an `evidence` key at all, because the JSON schema has none. The final `end` lines close the example, the group and the file's top-level `describe`.
+
+**Slice 3 and Part B addition.** A new group at the end checks that the new table and the two new checks keep to ids, thresholds and times.
+
+```ruby
+  describe "what milestones and the two Part B checks store (QA-07)" do
+    include_context "fake kit env"
+
+    it "gives the milestones table no personal column, and only the columns the migration made" do
+      columns = ActiveRecord::Base.connection.columns("milestones").map(&:name)
+
+      expect(columns.select { |name| forbidden_column?(name) }).to eq([])
+      expect(columns).to match_array(%w[id kit_connection_id threshold kit_subscriber_id tagged_at created_at updated_at])
+    end
+```
+
+The first example reads the real column list of the `milestones` table from the database. `forbidden_column?` is the helper this spec already uses for the other tables (it flags names like email or name). No column may be flagged, and the list must be exactly the seven the migration made, so a new personal column cannot slip in later.
+
+```ruby
+    it "stores no email, token or Kit wording from a failing token_health or milestone_correctness run, in CheckRun, Incident or the log" do
+      connection = milestone_connection(baseline: 98)
+      echo = { errors: [ "Kit-said-LEAKWORD owner@example.org token tok-fake-0001" ] }.to_json
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 401, body: echo)
+      stub_request(:get, KitOauthHelpers::TOTAL_URL).to_return(status: 503, body: echo)
+      Milestone.create!(kit_connection_id: connection.id, threshold: 100, kit_subscriber_id: 4_412_185_600, created_at: 30.minutes.ago)
+
+      log = captured_log do
+        RunCheckJob.perform_now("token_health")
+        RunCheckJob.perform_now("milestone_correctness")
+      end
+
+      stored = [ CheckRun.all.map { |r| [ r.evidence, r.status ] }, Incident.all.map { |i| [ i.evidence, i.note, i.title ] }, log ].to_json
+      expect(CheckRun.pluck(:check_id, :status)).to contain_exactly([ "token_health", "fail" ], [ "milestone_correctness", "fail" ])
+      [ "owner@example.org", "tok-fake-0001", "LEAKWORD", "access-old", "4412185600" ].each { |needle| expect(stored).not_to include(needle), needle }
+      expect(emails_in(stored)).to eq([])
+    end
+  end
+```
+
+The second example makes both checks fail on purpose and then looks at everything they could have stored. Kit's answers to both calls carry a text with a made-up word, an email and a token-like string (`echo`). A milestone 30 minutes old makes rule 1 of the correctness check fail even though its Kit call answers 503. Both jobs run inside `captured_log`. The example then joins every stored `CheckRun`, every `Incident` (evidence, note and title) and the whole log into one JSON string and asserts that none of five needles appears: the email, the token-like text, the made-up word, the fake access token and the subscriber id `4412185600`. `emails_in` is a helper from this spec that finds anything shaped like an email address. The check statuses must be exactly one fail for each check, which proves the example really exercised both failure paths and did not pass quietly.
 
 ### src/spec/canary/checks/contract_drift_spec.rb
 <!-- sha: d5ae5c9e9151 -->
@@ -4444,7 +6633,7 @@ end
 `end` closes the describe block.
 
 ### src/spec/canary/note_templates_spec.rb
-<!-- sha: 6e505eb8f9e8 -->
+<!-- sha: a38aeb3e721d -->
 
 Tests for `Canary::NoteTemplates`: the fixed frame for every check and status, the approved summaries, no email, no token, no exception message and no long dash in public text. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
 
@@ -4506,13 +6695,17 @@ RSpec.describe Canary::NoteTemplates do
       "webhook_round_trip (422)" => [ "fail", { "failure" => "rejected", "http_status" => 422 } ],
       "signature_replay" => [ "fail", { "probes" => [ { "name" => "forged", "status" => 200 }, { "name" => "stale", "status" => 401 }, { "name" => "replayed", "status" => 401 }, { "name" => "fresh", "status" => 200 } ] } ],
       "rate_budget" => [ "fail", { "peak_per_minute" => 312 } ],
-      "token_health" => [ "fail", {} ],
+      "token_health (lost)" => [ "fail", { "http_status" => nil, "step" => "refresh", "status" => "lost" } ],
+      "token_health (401)" => [ "fail", { "http_status" => 401, "step" => "account", "status" => "active" } ],
+      "token_health (flag)" => [ "fail", { "http_status" => 200, "step" => "account", "refresh_reuse_accepted_before" => true, "refresh_reuse_accepted_after" => false } ],
+      "milestone_correctness (overdue)" => [ "fail", { "overdue" => [ { "threshold" => 1000, "age_minutes" => 40 }, { "threshold" => 100, "age_minutes" => 25 } ], "missing" => [] } ],
+      "milestone_correctness (missing)" => [ "fail", { "overdue" => [], "missing" => [ 1000, 1337 ], "total_count" => 1500 } ],
       "contract_drift (error)" => [ "error", { "error_class" => "Kit::RateLimited" } ]
     }
   end
 ```
 
-`cases` is one example of evidence for each check and each status, including a 422 evidence with a status and no message. Every spec below uses it.
+`cases` is one example of evidence for each check and each status, including a 422 evidence with a status and no message. Every spec below uses it. In Part B the single `token_health` entry became three (a lost login, a 401 and a changed reuse flag), and `milestone_correctness` got two (an overdue tag and a missing record). The label is the check id plus a note in brackets, and the loops below take `label.split.first` to get the check id, so the note does not matter to them.
 
 ```ruby
   it "renders the CON-003 frame for every fail and error of every check, and the second error summary names only the class" do
@@ -4565,12 +6758,12 @@ Example 3. The approved summaries of the other checks (sprint review ambiguity 1
 Example 4. For status `error` the note names the exception class and nothing from the exception message, even if the evidence holds one.
 
 ```ruby
-  it "falls back to a plain summary for a check this slice has no template for (Part B checks)" do
-    expect(described_class.note(run("token_health", "fail", {}))).to include("the token_health check reported fail")
+  it "falls back to a plain summary for a check id that has no template" do
+    expect(described_class.note(run("some_other_check", "fail", {}))).to include("the some_other_check check reported fail")
   end
 ```
 
-Example 5. A check with no template (the Part B ones) gets a plain default sentence.
+Example 5 (changed in Part B). Every check has a template now, so the fallback is tested with an invented check id, `some_other_check`. It still gets the plain default sentence "the some_other_check check reported fail".
 
 ```ruby
   it "gives a short human title for each case, never empty and never an email" do
@@ -4602,6 +6795,48 @@ end
 ```
 
 `end` closes the describe block.
+
+**Part B addition.** Two examples pin the exact public wording of the two new checks. The first is for a 401 at the refresh step.
+
+```ruby
+  # Review M5: a 401 at the refresh step comes from the token URL, so Kit refused the client credentials or the refresh
+  # token, not the access token. The public text must not name the wrong fault.
+  it "words a token_health 401 at the refresh step as a refusal of the client credentials or refresh token" do
+    refresh = run("token_health", "fail", { "http_status" => 401, "step" => "refresh", "status" => "active" })
+
+    expect(described_class.title(refresh)).to eq("Kit refused the client credentials or the refresh token")
+    expect(described_class.note(refresh)).to include("Kit refused the client credentials or the refresh token with HTTP 401")
+    expect(described_class.note(refresh)).not_to include("access token")
+  end
+```
+
+The check keeps the name of the step that failed in its evidence. Here a `token_health` run has HTTP 401 and `"step" => "refresh"`, so the answer came from Kit's token URL. The title must say that Kit refused the client credentials or the refresh token. The note must carry the same words with the status. The last line makes sure the words "access token" are not in the note at all, because that would blame the wrong thing. The example is written by hand with its own evidence hash, so the shared `cases` table did not need a new row.
+
+The second example is the wording of everything else.
+
+```ruby
+  # Part B (AC-032 needs the threshold in the title and the note). The smallest threshold is in the title; the summary
+  # lists all of them. The wording is public text, so it is pinned here.
+  it "words the token_health and milestone_correctness incidents the way the sprint review fixed them" do
+    lost = described_class.note(run("token_health", "fail", cases["token_health (lost)"].last))
+    flag = described_class.note(run("token_health", "fail", cases["token_health (flag)"].last))
+    overdue = run("milestone_correctness", "fail", cases["milestone_correctness (overdue)"].last)
+    missing = run("milestone_correctness", "fail", cases["milestone_correctness (missing)"].last)
+
+    expect(described_class.title(run("token_health", "fail", cases["token_health (lost)"].last))).to eq("Kit connection lost")
+    expect(lost).to include("Kit refused the stored login and it needs to be connected again")
+    expect(described_class.title(run("token_health", "fail", cases["token_health (401)"].last))).to eq("Kit refused the access token")
+    expect(described_class.note(run("token_health", "fail", cases["token_health (401)"].last))).to include("Kit refused the access token with HTTP 401")
+    expect(described_class.title(run("token_health", "fail", cases["token_health (flag)"].last))).to eq("Kit's refresh token rules changed")
+    expect(flag).to include("Kit's refresh token reuse changed from accepted to refused, probably Kit's change")
+    expect(described_class.title(overdue)).to eq("Milestone 100 is not tagged")
+    expect(described_class.note(overdue)).to include("milestone 100 was reached 25 minutes ago and has no tag yet and milestone 1000 was reached 40 minutes ago and has no tag yet")
+    expect(described_class.title(missing)).to eq("Milestone 1000 has no record")
+    expect(described_class.note(missing)).to include("Kit reports 1500 subscribers but milestones 1000 and 1337 were never recorded")
+  end
+```
+
+Incident titles and notes are public text on the board, so the exact words are written down here and a change to them must be a change to this example. `cases["token_health (lost)"].last` takes the evidence half of a `[status, evidence]` pair. The `run` helper builds a `CheckRun` in memory. The example checks each of the three `token_health` titles and the sentences that go with them, and the two `milestone_correctness` titles. The overdue case holds the rows in the order 1000 then 100, but the title names the smallest threshold, 100, and the note lists both in ascending order, joined by `to_sentence` (hence the "and" between the two clauses). The missing case names two thresholds with "milestones 1000 and 1337 were", the plural wording.
 
 ### src/spec/db/seeds_spec.rb
 <!-- sha: 12a4af4cc8f4 -->
@@ -4732,7 +6967,7 @@ end
 `end` closes the describe block.
 
 ### src/spec/jobs/run_check_job_spec.rb
-<!-- sha: c129cd605b17 -->
+<!-- sha: 2e90706a6227 -->
 
 Tests for `RunCheckJob`: a pass writes one row, a check that raises becomes an error with only a class name, a check that overruns its limit is stopped (the one real sleep in the slice), a recorder failure keeps the run, an unknown id raises, and there is no `retry_on`. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
 
@@ -4859,15 +7094,18 @@ Example 4. If the recorder raises, the error comes out of the job but the `Check
 Example 5. An id that is not in the manifest raises `KeyError` naming it, and no row is written.
 
 ```ruby
-  it "records a check that is not built yet (Part B) as an error naming NotBuilt" do
-    run = described_class.perform_now("token_health")
+  it "records a check class that defines no perform (Base#perform raises NotBuilt) as an error naming NotBuilt" do
+    stub_const("SpecChecks::Subject", Class.new(Canary::Checks::Base))
+    allow(Canary::Manifest).to receive(:check).with("spec_check").and_return(manifest_check)
+
+    run = described_class.perform_now("spec_check")
 
     expect(run.status).to eq("error")
     expect(run.evidence["error_class"]).to eq("Canary::Checks::Base::NotBuilt")
   end
 ```
 
-Example 6. A check not built yet (Part B) is recorded as an error that names `NotBuilt`.
+Example 6 (changed in Part B). Before Part B this ran the real `token_health`, which was an unbuilt placeholder. Now it is a real check, so the example builds its own: `Class.new(Canary::Checks::Base)` makes an anonymous check class with no `perform`, and `stub_const("SpecChecks::Subject", ...)` gives it a name for the length of the example. `allow(Canary::Manifest).to receive(:check).with("spec_check")` makes the manifest answer for the invented id `spec_check` (`manifest_check` is a `let` in this spec that builds a manifest entry pointing at that class). Running it must record an error that names `NotBuilt`, which `Base#perform` raises when a subclass forgets to define `perform`.
 
 ```ruby
   it "has no retry_on: a failed run is a result" do
@@ -6479,7 +8717,7 @@ end
 `end` closes the describe block.
 
 ### src/spec/canary/checks/error_states_spec.rb
-<!-- sha: 23f97cc57d61 -->
+<!-- sha: 71d82f8cf2ca -->
 
 Tests for error states (AC-044): when Kit answers 429, 503 or not at all, a check records an error, never a pass and never nothing, with only a status, our own class name and a short reason. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
 
@@ -6492,10 +8730,11 @@ Loads the Rails test setup.
 ```ruby
 # AC-044 (QA-06, CON-days-since-003 section 1.1, sprint review resolution 6): when Kit answers 429, 5xx or does not
 # answer, a check records an error, never a pass and never nothing. Part A covers contract_drift and
-# webhook_round_trip. token_health is Part B and is not exercised here.
+# webhook_round_trip. Part B adds the token_health cells (T5 and T9 of the CAP-004 sprint): the cells themselves are in
+# spec/canary/checks/token_health_spec.rb, and the board example is here.
 ```
 
-A comment (AC-044): when Kit answers 429 or 5xx, or does not answer, a check records an error, never a pass and never nothing. Part A covers `contract_drift` and `webhook_round_trip`. `token_health` is Part B and is not exercised here.
+A comment (AC-044): when Kit answers 429 or 5xx, or does not answer, a check records an error, never a pass and never nothing. Part A covers `contract_drift` and `webhook_round_trip`. Part B adds `token_health`: its own cells are in `spec/canary/checks/token_health_spec.rb`, and one board example for it is at the end of the board group in this file.
 
 ```ruby
 # "The board shows error" is Slice 5; here the data the board will read is asserted: one CheckRun per run, status error.
@@ -6622,6 +8861,30 @@ Example 3. A 429 with `Retry-After: 3600` ends the run in under five seconds: th
 `end` closes the group.
 
 ```ruby
+  # Part B (review I1): AC-044 runs this file, so the token_health cells for 429 both ways, 503 and timeout live here.
+  # The connection has 30 hours left, so the only Kit call is GET /v4/account.
+  describe "token_health" do
+    before { milestone_connection(baseline: 98) }
+
+    failures.each do |name, (response, http_status, reason)|
+      it "records #{name} on GET /v4/account as an error, with a CheckRun and one incident" do
+        stub = stub_request(:get, KitOauthHelpers::ACCOUNT_URL)
+        response == :timeout ? stub.to_raise(Faraday::TimeoutError) : stub.to_return(status: response[:status], body: "", headers: response[:headers] || {})
+
+        check_run = run("token_health")
+
+        expect(check_run.status).to eq("error")
+        expect(check_run.evidence).to include("reason" => reason, "http_status" => http_status, "step" => "account")
+        expect(CheckRun.where(check_id: "token_health").count).to eq(1)
+        expect(Incident.open_now.where(check_id: "token_health").count).to eq(1)
+      end
+    end
+  end
+```
+
+A group for `token_health`, added after review. The frozen check for AC-044 runs this file only, and before this group the file held one `token_health` example (a 429 on the board). The group has four, one for each row of the `failures` table above it: 429 without `Retry-After`, 429 with it, 503 and a timeout. `before { milestone_connection(baseline: 98) }` makes a connection with 30 hours left, so the check does not refresh and the only Kit call is `GET /v4/account`. `ACCOUNT_URL` is that address from the support module. A timeout is made by `to_raise(Faraday::TimeoutError)`, any other row by `to_return`. Each example runs the check through `RunCheckJob` and expects status `error` (never `fail`, never `pass`), the reason and HTTP status of the table row, the step `account`, exactly one `CheckRun`, and exactly one open incident.
+
+```ruby
   describe "webhook_round_trip" do
 ```
 
@@ -6741,14 +9004,15 @@ Example 8. Three runs with a 503 give three errors (never a pass) and one incide
 Example 9. A 503 whose body holds the token, an email and detail text leaves none of them in the evidence, the incident evidence, note or title, and no `Authorization` or `Bearer` text.
 
 ```ruby
-    it "records an unbuilt check (Part B) as an error, so a never-built check never looks like a pass" do
+    it "records token_health with no Kit connection as an error, not a pass, with the reason not_connected" do
       check_run = run("token_health")
 
       expect(check_run.status).to eq("error")
+      expect(check_run.evidence).to include("reason" => "not_connected")
     end
 ```
 
-Example 10. A check that is not built yet (`token_health`) is recorded as an error, so it never looks like a pass.
+Example 10 (changed in Part B). `token_health` is a real check now, so this example no longer tests an unbuilt check. With no Kit connection stored at all, running it records an error, not a pass, and the evidence names the reason `not_connected`. `include("reason" => "not_connected")` checks that one key and value and ignores the others.
 
 ```ruby
   end
@@ -6766,7 +9030,7 @@ end
 
 ```ruby
   # AC-044's last clause: the board shows error, never pass and never blank. The cells are the same Kit failures as
-  # above, run for real through RunCheckJob. The token_health cells are Part B and are not here.
+  # above, run for real through RunCheckJob. token_health has its own example at the end of this group.
   describe "on the public board", type: :request do
     failures.each do |name, (kit_answer, _http_status, _reason)|
       it "shows error for contract_drift and for webhook_round_trip after #{name}, on the page and in the JSON, and not run yet for the rest" do
@@ -6793,6 +9057,29 @@ end
 ```
 
 The comment says the cells are the same Kit failures as in the groups above, run for real through `RunCheckJob`. `failures.each do |name, (kit_answer, _http_status, _reason)|` loops over a hash of failure cases: the block parameters unpack each pair, and the leading underscore marks values this group does not use. Each pass of the loop makes one example named after the failure, so a new cell in `failures` is covered at once. `drift_failing(kit_answer)` makes the contract-drift check see a bad answer. `stub_request(:get, ".../webhook_endpoints")` is WebMock's way to fake a URL, and the next line either raises a timeout (`to_raise`) or returns the status, an empty body and the headers (`to_return`). `run("contract_drift")` and `run("webhook_round_trip")` run the two checks. Then `get "/"` and `board_page.css("li.check").to_h { |li| [id, status text] }` builds a hash of check id to the word on the page. The same is done for `/incidents.json` with `to_h` over the `checks` array, using the stored status. The `expect` lines: both Kit checks say `error` in both places, the other four say "not run yet" (page) and `never_run` (JSON), and no row says `pass` or is empty. This is what "never pass and never blank" means.
+
+**Part B addition (T9).** One more example at the end of the board group, for `token_health`.
+
+```ruby
+    # T9 (Part B): the same rule for token_health. Its data cells (429 both ways, 503, timeout, drift) are in
+    # token_health_spec.rb; here the last run is read back through the page and the JSON.
+    it "shows error for token_health after a 429 on GET /v4/account, on the page and in the JSON" do
+      milestone_connection(baseline: 98)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 429, body: "")
+
+      run("token_health")
+      get "/"
+      words = board_page.css("li.check").to_h { |li| [ li["data-check-id"], li.at_css(".check-status").text.strip ] }
+      get "/incidents.json"
+      statuses = board_json.fetch("checks").to_h { |c| [ c["id"], c["status"] ] }
+
+      expect(CheckRun.where(check_id: "token_health").sole.status).to eq("error")
+      expect(words.fetch("token_health")).to eq("error")
+      expect(statuses.fetch("token_health")).to eq("error")
+    end
+```
+
+A stored connection and a 429 from the account endpoint make `token_health` record an error. `run("token_health")` runs it the way the scheduler does. `get "/"` loads the public board page and `board_page.css("li.check")` finds one list item for each check. `to_h { |li| [key, value] }` turns them into a hash from check id to the status word shown on the page. The same is done for the JSON at `/incidents.json`. The example then asserts the stored run is an error and that both the page and the JSON show the word `error`, never `pass` and never blank, which is the last clause of AC-044.
 
 ### src/spec/requests/admin_rate_limit_spec.rb
 <!-- sha: 24896d87b3c8 -->
@@ -8348,7 +10635,7 @@ end
 A group on the lookup rule, with one example that walks through three situations. With no rows `current` is `nil`. After saving two lost rows it answers the one touched last (`newer`). After the older one is set `active` it answers that one, because an active row always wins.
 
 ### src/spec/requests/admin_kit_connection_spec.rb
-<!-- sha: d8aaac37a321 -->
+<!-- sha: 37a37ae68449 -->
 
 Examples for what the owner and the board see: the `/admin` Kit panel in its three states, no token anywhere in the page, and `Canary::KitAccess` against real rows with no stubs.
 
@@ -8434,19 +10721,19 @@ Stores a row with recognisable fake tokens and reads the stored (encrypted) acce
 
 ```ruby
   describe "Canary::KitAccess (sprint amendment 23)" do
-    it "answers nil with no connection, and exactly four facts, no token, with one" do
+    it "answers nil with no connection, and exactly five facts (the four of the board plus the connection id), no token, with one" do
       expect(Canary::KitAccess.connection_state).to be_nil
 
       make_connection(access_token: "ACCESSTOKENSECRET1234", refresh_reuse_accepted: false)
 
       state = Canary::KitAccess.connection_state
-      expect(state.keys).to eq(%i[status expires_at refresh_reuse_accepted baseline_total])
+      expect(state.keys).to eq(%i[status expires_at refresh_reuse_accepted baseline_total id])
       expect(state.values.map(&:to_s).join).not_to include("ACCESSTOKEN")
       expect(state).to include(status: "active", refresh_reuse_accepted: false, baseline_total: 2)
     end
 ```
 
-A group for the checks' door to the connection, with its first example. With no row `connection_state` is `nil`. After storing a row, it returns a hash whose keys are exactly status, expires_at, refresh_reuse_accepted and baseline_total, in that order. The text of its values holds no token, and the values are `active`, `false` and 2.
+A group for the checks' door to the connection, with its first example. With no row `connection_state` is `nil`. After storing a row, it returns a hash whose keys are exactly status, expires_at, refresh_reuse_accepted, baseline_total and id, in that order (Part B added `id`, so a milestone row can be matched to its connection, and the example's name says five facts now). The text of its values holds no token, and the values are `active`, `false` and 2.
 
 ```ruby
     it "builds a client from the fresh token, and raises the typed errors with no Kit call" do
@@ -8920,7 +11207,7 @@ end
 A group with one example about methods. POST to the callback and POST to `/admin` must each answer 404, so nothing changes on a POST. Every route whose path starts with `/auth/kit` must have the verb GET.
 
 ### src/spec/services/kit/token_manager_spec.rb
-<!-- sha: 83722b84446a -->
+<!-- sha: 5f670f822fda -->
 
 The specs for `Kit::TokenManager`, the heart of Slice 2: the refresh rule at its edges (QA-05, AC-013), the reuse probe, `invalid_grant`, other Kit failures, `connect!`, `connect_from_env!`, log hygiene, timeout safety and single flight with real threads. Kit is stubbed with WebMock; no real token or network is used.
 
@@ -9661,6 +11948,50 @@ end
 ```
 
 Stubs a refresh that records the open transaction count on the main database connection and sleeps 0.5 s. The refresher thread starts, and when the stub is entered a second thread inserts a `WebhookEvent`, timed with the monotonic clock. The insert must exist, take under 200 ms, and the main connection had zero open transactions during the refresh. So the refresh's write lock is on the kit file only.
+
+**Part B additions.** Two groups were added in the middle of the file, before "other refresh failures leave the stored pair and the status alone". They belong to the new `token_health` check.
+
+```ruby
+  # AC-012, the incident half (T6): once the connection is lost, token_health fails every hour and opens ONE incident.
+  # The description says invalid_grant on purpose, because the acceptance step selects examples with -e invalid_grant.
+  describe "invalid_grant seen by token_health (AC-012, T6)" do
+    it "invalid_grant makes two token_health runs fail with one open incident, status lost in the evidence, and no token stored anywhere" do
+      make_connection(expires_at: now + 2.hours)
+      stub_token_url(invalid_grant_response)
+
+      2.times { RunCheckJob.perform_now("token_health") }
+
+      expect(CheckRun.where(check_id: "token_health").pluck(:status)).to eq(%w[fail fail])
+      incident = Incident.open_now.sole
+      expect(incident.check_id).to eq("token_health")
+      expect(CheckRun.first.evidence).to include("status" => "lost")
+      stored = [ CheckRun.pluck(:evidence), Incident.pluck(:title, :note, :evidence) ].to_json
+      expect(stored).not_to include(*KitOauthHelpers::FAKE_VALUES, "provided authorization grant")
+    end
+  end
+```
+
+The first half of AC-012 (the token manager marks the connection lost on `invalid_grant`) was already tested above. This is the second half: what the owner sees. The token is due in 2 hours and Kit answers `invalid_grant` to the refresh. `token_health` runs twice. The first run marks the row lost and fails. The second run finds the row already lost and fails again with no Kit call. Both runs are fails, and there is exactly one open incident, not two, because the incident recorder reuses an open incident for the same check. The evidence says `status` is `lost`. All stored text must contain none of the fake secrets (`FAKE_VALUES` is a list in the support file) nor Kit's description. The example's name contains the word `invalid_grant` on purpose: the acceptance suite picks examples with `rspec -e invalid_grant`, so renaming it would silently drop it from AC-012. The `*` in `include(*list)` spreads a list into separate arguments.
+
+```ruby
+  # AC-013 (CAP-002 review resolution 19): the check may cause a refresh only through fresh_token, which refreshes when
+  # fewer than 24 hours are left. It must never call refresh!, which spends the token whether or not it is due.
+  describe "who may refresh (AC-013)" do
+    it "token_health calls fresh_token and never refresh!" do
+      make_connection(expires_at: now + 30.hours)
+      stub_request(:get, KitOauthHelpers::ACCOUNT_URL).to_return(status: 200, body: kit_body("account_get").to_json)
+      allow(described_class).to receive(:fresh_token).and_call_original
+      allow(described_class).to receive(:refresh!).and_call_original
+
+      RunCheckJob.perform_now("token_health")
+
+      expect(described_class).to have_received(:fresh_token).once
+      expect(described_class).not_to have_received(:refresh!)
+    end
+  end
+```
+
+A spy example. `allow(described_class).to receive(:fresh_token).and_call_original` wraps the real method so it still works but every call is recorded. The same is done for `refresh!`. After `token_health` runs once against a healthy token (30 hours left, so no refresh is due), `fresh_token` must have been called exactly once and `refresh!` never. `refresh!` spends the refresh token whether or not it is due, so the hourly check must never use it. `described_class` here is `Kit::TokenManager`.
 
 ### src/spec/support/kit_oauth.rb
 <!-- sha: ab4aa6be4624 -->

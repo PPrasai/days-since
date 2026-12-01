@@ -64,3 +64,31 @@ namespace :kit do
     end
   end
 end
+
+namespace :kit do
+  desc "Owner only (LIVE_MILESTONE_OK=1): tag the first active Canary subscriber with the milestone tag in the real Kit. Prints key=value lines, never a token"
+  task milestone_probe: :environment do
+    unless ENV["LIVE_MILESTONE_OK"] == "1"
+      puts "kit:milestone_probe needs the owner's go: it tags a real subscriber. Run it with LIVE_MILESTONE_OK=1 (nothing was sent)"
+      exit 1
+    end
+
+    begin
+      client = Kit::Client.new(access_token: Kit::TokenManager.fresh_token)
+      puts "total_count=#{client.subscriber_total}"
+      canary = client.subscribers["subscribers"].find { |s| s["first_name"] == "Canary" && s["state"] == "active" }
+      unless canary
+        puts "no canary subscriber on the first page of subscribers"
+        exit 1
+      end
+
+      tagged = Milestones::Tagger.call(client: client, subscriber_id: canary["id"])
+      puts "subscriber_id=#{canary['id']}"
+      puts "tag_id=#{tagged.tag_id}"
+      puts "tagged_at=#{tagged.tagged_at.utc.iso8601}"
+    rescue Kit::Error, Milestones::Tagger::TagListIncomplete => e
+      puts "kit:milestone_probe: #{e.class}"
+      exit 1
+    end
+  end
+end

@@ -794,10 +794,80 @@
       "passes": true,
       "fail_count": 0,
       "first_verdict": "pass",
-      "last_run": "2026-11-30T16:42:14+00:00",
+      "last_run": "2026-11-30T21:51:13+00:00",
       "by": "evaluator:claude-opus-5-5",
-      "evidence": ".aeom/evidence/eval-CAP-002/eval-CAP-002-20261130T1642Z.md",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md",
       "notes": "token_manager_spec 33/0; property 206 offsets"
+    },
+    "AC-014": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "live_passed": true,
+      "last_run": "2026-11-30T17:45:45+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-002-live/eval-CAP-002-live-20261130T1746Z.md",
+      "notes": "owner-approved live refresh exit 0 'hours_left=48.0 refresh_reuse_accepted=true account_status=200'; corroborated by dev kit_connections row (acct 3026017, expires 48h after 17:15 refresh, reuse=1) and kit_refresh_spec 8/0"
+    },
+    "AC-010": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "live_passed": true,
+      "last_run": "2026-11-30T18:02:03+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-002-live/eval-AC-010-live-20261130T1800Z.md",
+      "notes": "Owner screenshot of rails.pprasai.io/admin shows Connected to Kit account 3026017 + expiry; anonymous / has no 'Kit not connected'"
+    },
+    "AC-030": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T21:51:11+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
+    },
+    "AC-031": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T21:51:12+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
+    },
+    "AC-032": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T21:51:12+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
+    },
+    "AC-012": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "last_run": "2026-11-30T21:51:13+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
+    },
+    "AC-044": {
+      "passes": false,
+      "fail_count": 1,
+      "first_verdict": "fail",
+      "last_run": "2026-11-30T21:51:14+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md",
+      "notes": "422 round-trip evidence lacks Kit's 422 message required by frozen then and CON-001; spec asserts its absence"
+    },
+    "AC-006": {
+      "passes": true,
+      "fail_count": 0,
+      "first_verdict": "pass",
+      "live_passed": true,
+      "last_run": "2026-11-30T21:51:14+00:00",
+      "by": "evaluator:claude-opus-5-5",
+      "evidence": ".aeom/evidence/eval-CAP-004/eval-CAP-004-20261130T2150Z.md"
     }
   }
 }

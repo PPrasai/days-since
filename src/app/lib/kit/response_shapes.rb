@@ -20,12 +20,14 @@ module Kit
     OAUTH_REFRESH = schema_from("oauth_refresh")
     OAUTH_ERROR = schema_from("oauth_error")
     TAGS_LIST = schema_from("tags_list")
+    TAGS_CREATE = schema_from("tags_create")
+    TAGS_TAG_SUBSCRIBER = schema_from("tags_tag_subscriber")
     WEBHOOK_ENDPOINTS_LIST = schema_from("webhook_endpoints_list")
 
     NAMES = {
       ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS", SUBSCRIBERS_LIST => "SUBSCRIBERS_LIST",
       SUBSCRIBERS_LIST_TOTAL => "SUBSCRIBERS_LIST_TOTAL", SUBSCRIBERS_CREATE => "SUBSCRIBERS_CREATE",
-      TAGS_LIST => "TAGS_LIST", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
+      TAGS_LIST => "TAGS_LIST", TAGS_CREATE => "TAGS_CREATE", TAGS_TAG_SUBSCRIBER => "TAGS_TAG_SUBSCRIBER", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
       OAUTH_TOKEN => "OAUTH_TOKEN", OAUTH_REFRESH => "OAUTH_REFRESH", OAUTH_ERROR => "OAUTH_ERROR"
     }.freeze
 

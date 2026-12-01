@@ -19,6 +19,8 @@ module Canary
       when "webhook_round_trip" then round_trip_title(evidence)
       when "signature_replay" then "Webhook signature check answered the wrong status"
       when "rate_budget" then "Kit call rate is too high"
+      when "token_health" then token_health_title(evidence)
+      when "milestone_correctness" then milestone_title(evidence)
       else "#{check_run.check_id} failed"
       end
     end
@@ -32,6 +34,8 @@ module Canary
       when "webhook_round_trip" then round_trip_summary(evidence)
       when "signature_replay" then replay_summary(evidence)
       when "rate_budget" then "peak #{evidence['peak_per_minute']} Kit calls in one minute, limit 300"
+      when "token_health" then token_health_summary(evidence)
+      when "milestone_correctness" then milestone_summary(evidence)
       else "the #{check_run.check_id} check reported #{check_run.status}"
       end
     end
@@ -69,6 +73,72 @@ module Canary
       end
     end
     private_class_method :round_trip_summary
+
+    # token_health: a lost login first, then a 401 (whose step says who refused: the token URL at "refresh", the account
+    # call at "account"), otherwise the reuse rule changed.
+    def self.token_health_title(evidence)
+      return "Kit connection lost" if evidence["status"] == "lost"
+      return "Kit refused the client credentials or the refresh token" if refresh_refused?(evidence)
+      return "Kit refused the access token" if evidence["http_status"] == 401
+
+      "Kit's refresh token rules changed"
+    end
+    private_class_method :token_health_title
+
+    def self.token_health_summary(evidence)
+      return "Kit refused the stored login and it needs to be connected again" if evidence["status"] == "lost"
+      return "Kit refused the client credentials or the refresh token with HTTP 401" if refresh_refused?(evidence)
+      return "Kit refused the access token with HTTP 401" if evidence["http_status"] == 401
+
+      before = reuse_word(evidence["refresh_reuse_accepted_before"])
+      after = reuse_word(evidence["refresh_reuse_accepted_after"])
+      "Kit's refresh token reuse changed from #{before} to #{after}, probably Kit's change"
+    end
+    private_class_method :token_health_summary
+
+    def self.refresh_refused?(evidence) = evidence["http_status"] == 401 && evidence["step"] == "refresh"
+    private_class_method :refresh_refused?
+
+    def self.reuse_word(accepted) = accepted ? "accepted" : "refused"
+    private_class_method :reuse_word
+
+    # milestone_correctness: the smallest threshold is in the title, every one is in the summary.
+    def self.overdue_rows(evidence) = Array(evidence["overdue"]).sort_by { |row| row["threshold"] }
+    private_class_method :overdue_rows
+
+    def self.missing_thresholds(evidence) = Array(evidence["missing"]).sort
+    private_class_method :missing_thresholds
+
+    def self.milestone_title(evidence)
+      overdue = overdue_rows(evidence)
+      return "Milestone #{overdue.first['threshold']} is not tagged" if overdue.any?
+      return "Milestone #{missing_thresholds(evidence).first} has no record" if missing_thresholds(evidence).any?
+
+      "milestone_correctness failed"
+    end
+    private_class_method :milestone_title
+
+    def self.milestone_summary(evidence)
+      parts = []
+      parts << overdue_sentence(evidence) if overdue_rows(evidence).any?
+      parts << missing_sentence(evidence) if missing_thresholds(evidence).any?
+      parts.join("; ").presence || "milestone_correctness reported a problem"
+    end
+    private_class_method :milestone_summary
+
+    def self.overdue_sentence(evidence)
+      overdue_rows(evidence).map do |row|
+        "milestone #{row['threshold']} was reached #{row['age_minutes']} #{'minute'.pluralize(row['age_minutes'])} ago and has no tag yet"
+      end.to_sentence
+    end
+    private_class_method :overdue_sentence
+
+    def self.missing_sentence(evidence)
+      missing = missing_thresholds(evidence)
+      list = missing.one? ? "milestone #{missing.first} was" : "milestones #{missing.to_sentence} were"
+      "Kit reports #{evidence['total_count']} subscribers but #{list} never recorded"
+    end
+    private_class_method :missing_sentence
 
     def self.replay_summary(evidence)
       statuses = Array(evidence["probes"]).map { |probe| probe["status"] }

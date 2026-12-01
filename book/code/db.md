@@ -12,6 +12,77 @@ The table layout for Solid Cable's database. `db:prepare` loads it in production
 
 The table layout for Solid Cache's database. Generated.
 
+### src/db/migrate/20261201100000_create_milestones.rb
+<!-- sha: 4b3d0eb086fa -->
+
+The migration that creates the `milestones` table. A migration is a Ruby file that changes the database shape, and the number in its name is the time it was written, so Rails runs them in order. This one only adds a table, so it is safe on a database that already holds data, and `change` can be undone with a rollback.
+
+```ruby
+# One row per milestone threshold reached on one Kit connection (AS section 4). Written by Milestones::Detector, which
+# relies on the unique index below as its only guard against two events recording the same milestone. There is no
+# foreign key on kit_connection_id: kit_connections lives in the kit database file, and a foreign key cannot cross two
+# SQLite files. No email, name or payload column: only ids, the threshold and times.
+```
+
+A comment block. The unique index below is the detector's only guard against recording one milestone twice. There is no foreign key, because `kit_connections` is in the kit database file and a SQLite foreign key cannot cross two files. And there is no email, name or payload column: only ids, the threshold and times (the privacy rule).
+
+```ruby
+class CreateMilestones < ActiveRecord::Migration[8.1]
+```
+
+`class CreateMilestones < ActiveRecord::Migration[8.1]` is a migration class. The `[8.1]` pins the migration to Rails 8.1's behaviour, so a later Rails cannot change what this file does.
+
+```ruby
+  def change
+```
+
+`def change` holds one description of the change. Rails knows how to reverse a `create_table` by itself, so one method serves both migrate and rollback.
+
+```ruby
+    create_table :milestones do |t|
+```
+
+`create_table :milestones do |t|` makes the table and hands the block a table builder `t`. Rails adds an integer primary key `id` on its own.
+
+```ruby
+      t.bigint :kit_connection_id, null: false
+      t.integer :threshold, null: false
+      t.bigint :kit_subscriber_id, null: false
+```
+
+`t.bigint :kit_connection_id, null: false` is a 64-bit integer column that must not be empty, and `t.integer :threshold, null: false` is a normal integer that must not be empty. `t.bigint :kit_subscriber_id, null: false` is bigint on purpose: Kit's subscriber ids are already over four billion, which does not fit a 32-bit integer.
+
+```ruby
+      t.datetime :tagged_at
+```
+
+`t.datetime :tagged_at` has no `null: false`, so it may be empty. Empty means "recorded, not yet tagged", and the correctness check looks for exactly that.
+
+```ruby
+      t.timestamps
+```
+
+`t.timestamps` adds `created_at` and `updated_at` and Rails fills them in on normal saves.
+
+```ruby
+    end
+```
+
+`end` closes the `create_table` block.
+
+```ruby
+    add_index :milestones, [ :kit_connection_id, :threshold ], unique: true
+```
+
+`add_index :milestones, [ :kit_connection_id, :threshold ], unique: true` builds an index over the pair of columns and makes the pair unique. The database now refuses a second row for the same connection and threshold. `insert_all(..., unique_by:)` in the detector uses this index to skip the duplicate quietly, which is what makes two events at once safe.
+
+```ruby
+  end
+end
+```
+
+The two `end`s close the `change` method and the class.
+
 ### src/db/queue_schema.rb
 <!-- sha: f3e108265d3b -->
 
@@ -157,11 +228,13 @@ end
 `Migration[8.1]` pins the migration to the Rails 8.1 behaviour. `change` describes the forward step, and Rails works out how to undo it. `create_table` makes the table and an `id` primary key. Each `t.` line is a column. `null: false` means the column must have a value. `bigint` is a large integer, needed because Kit ids such as `4412206103` do not fit in 32 bits. `t.timestamps` adds `created_at` and `updated_at`. There is no email, name, fields, payload or raw body column: we keep ids, type and times only (CON-days-since-002 section 1, QA-07). `add_index ... unique: true` is the rule that two rows may not share a `kit_event_id`. The whole "an event is stored once" promise rests on it.
 
 ### src/db/schema.rb
-<!-- sha: f4240ef1fe4c -->
+<!-- sha: 86aee0d9749a -->
 
 The current layout of the main database, written by Rails after a migration runs. It is the file Rails uses to build a fresh database (the test database is built from it). We never edit it by hand, and we commit it. Today it holds one table, `webhook_events`, with the columns from the migration above and the unique index `index_webhook_events_on_kit_event_id`. The Solid Queue, Cache and Cable tables live in their own schema files and databases.
 
 Slice 4 change: Slice 4 adds the `check_runs` and `incidents` tables. Rails regenerates this file; do not edit it by hand.
+
+Slice 3 change: the version line moves to `2026_12_01_100000` and a `milestones` table appears with `kit_connection_id`, `threshold`, `kit_subscriber_id`, `tagged_at` and the two timestamps. Its unique index on `kit_connection_id` and `threshold` is the guard the milestone detector relies on. The tables of the kit, queue and cache databases are in their own schema files, which this migration did not touch.
 
 ### src/db/migrate/20261130100000_create_check_runs.rb
 <!-- sha: d787469eb965 -->
