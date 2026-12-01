@@ -92,3 +92,55 @@ namespace :kit do
     end
   end
 end
+
+namespace :kit do
+  desc "Owner only (REGISTER_WEBHOOK_OK=1): register the Kit webhook endpoint through the OAuth connection (D-19). Idempotent. Prints the id, url, event, status and, once, the secret"
+  task register_webhook: :environment do
+    unless ENV["REGISTER_WEBHOOK_OK"] == "1"
+      puts "kit:register_webhook needs the owner's go: it creates a webhook endpoint in the real Kit. Run it with REGISTER_WEBHOOK_OK=1 (nothing was sent)"
+      exit 1
+    end
+
+    base = ENV["PUBLIC_BASE_URL"].to_s.strip.chomp("/")
+    unless base.start_with?("https://")
+      puts "kit:register_webhook needs PUBLIC_BASE_URL set to the public https address, for example https://rails.pprasai.io (nothing was sent)"
+      exit 1
+    end
+
+    target_url = "#{base}/webhooks/kit"
+    event_name = "subscriber.created"
+    print_endpoint = lambda do |endpoint|
+      puts "endpoint_id=#{endpoint['id']}"
+      puts "target_url=#{endpoint['url']}"
+      puts "event=#{event_name}"
+      puts "status=#{endpoint['status']}"
+    end
+
+    begin
+      client = Canary::KitAccess.client
+      listed = client.webhook_endpoints
+      existing = listed["webhook_endpoints"].find { |e| e["url"] == target_url && Array(e["events"]).include?(event_name) }
+      if existing
+        print_endpoint.call(existing)
+        puts "already registered through this connection: nothing was created. Kit shows the secret only when it creates an endpoint, so none is printed"
+      elsif listed.dig("pagination", "has_next_page")
+        puts "kit:register_webhook: the endpoint list has more than one page, so a match could be hidden. Nothing was created"
+        exit 1
+      else
+        endpoint = client.create_webhook_endpoint(target_url: target_url, event_name: event_name)["webhook_endpoint"]
+        print_endpoint.call(endpoint)
+        puts "SECRET (copy into the VPS .env as KIT_WEBHOOK_SECRET, shown once): #{endpoint['secret']}"
+        puts "Also set KIT_WEBHOOK_ENDPOINT_ID=#{endpoint['id']} in the VPS .env"
+      end
+    rescue Kit::NotConnected, Kit::ConnectionLost
+      puts "kit:register_webhook: not connected to Kit, open /auth/kit first"
+      exit 1
+    rescue Kit::ShapeDrift => e
+      puts "kit:register_webhook: #{e.class}: Kit's answer did not match the contract (#{e.paths.join(', ')}). The endpoint may exist now: run it again, it lists first and never creates twice"
+      exit 1
+    rescue Kit::Error => e
+      puts "kit:register_webhook: #{e.class}#{" (HTTP #{e.status})" if e.status}"
+      exit 1
+    end
+  end
+end

@@ -130,7 +130,7 @@ end
 The constructor takes the schema name and the paths as required keywords, and an optional detail and status.
 
 ### src/app/lib/kit/client.rb
-<!-- sha: f5c4b43340f1 -->
+<!-- sha: 84fb6eed394d -->
 
 The only place the app talks to Kit (CON-001). It returns a Hash that has passed the runtime schema, or raises one typed `Kit::Error`. It does not retry: jobs own retries. Slice 0 built `account`. Slice 4 added the five calls the canary checks need, and the review fixes added the timeout kind. See [Faraday](../02-rails.md).
 
@@ -259,6 +259,19 @@ It sends the email and first name and checks the answer against its own schema.
 ```
 
 `tag_subscriber` puts one subscriber in one tag. The two ids go into the URL path, so each one passes through `path_id` first (below), which makes it a whole number. `"/v4/tags/#{...}"` is string interpolation: Ruby puts the value of the expression where `#{}` is. The body is an empty hash `{}`, because Kit takes everything from the path.
+
+```ruby
+    # POST /v4/webhook_endpoints (endpoint id kit.webhook_endpoints.create). Kit answers 201 with the new endpoint and its
+    # signing secret, shown only now. The wire body is the captured one: url and a one-item events list. The answer
+    # holds the secret, so a shape drift here names paths only (secret: true) and the secret never reaches an error.
+    def create_webhook_endpoint(target_url:, event_name:)
+      post("/v4/webhook_endpoints", { url: target_url, events: [ event_name ] }, ResponseShapes::WEBHOOK_ENDPOINTS_CREATE, secret: true)
+    end
+```
+
+`create_webhook_endpoint` is new for decision D-19. It makes Kit create a webhook endpoint through the OAuth connection, because the endpoint the API key made (6030) is invisible to the OAuth token. The two keyword arguments are our names. On the wire Kit wants `url` and an `events` list, the shape captured in `webhook_endpoints_create.json`, so `{ url: target_url, events: [ event_name ] }` wraps the one event in a one-item array. The answer holds the signing secret, which is why the call passes `secret: true`: if the answer ever drifts from the schema, the `ShapeDrift` error then names JSON paths only and never repeats a value, so the secret cannot reach a log through an error message. The 201 status is inferred in the fixture and a create by OAuth token is unverified; `DIS-days-since-005` records both.
+
+
 ```ruby
     private
 ```
@@ -284,17 +297,17 @@ It sends the email and first name and checks the answer against its own schema.
 `get` sends a GET inside `call`, with the shape the answer must have.
 
 ```ruby
-    def post(path, body, shape)
-      call(shape) { connection.post(path, body) }
+    def post(path, body, shape, secret: false)
+      call(shape, secret: secret) { connection.post(path, body) }
     end
   end
 end
 ```
 
-`post` does the same for a POST with a body.
+`post` does the same for a POST with a body. The optional keyword `secret: false` is passed on to `call`; only `create_webhook_endpoint` sets it to true. A keyword with a default is optional, so every older caller is unchanged.
 
 ### src/app/lib/kit/response_shapes.rb
-<!-- sha: 270195a87365 -->
+<!-- sha: 4a8a88813fb3 -->
 
 The runtime schema check. The JSON Schemas are the files in `config/contracts/`, which are byte copies of the contracts and are guarded by `script/contracts.py check`. This file loads them and gives one method, `check!`, that either returns the body or raises `ShapeDrift`. The rule is "parse, never cast". See [the contracts](../04-our-app.md#the-contracts-and-their-schemas).
 
@@ -337,16 +350,18 @@ The runtime check for every Kit body. One constant per schema in `config/contrac
     TAGS_CREATE = schema_from("tags_create")
     TAGS_TAG_SUBSCRIBER = schema_from("tags_tag_subscriber")
     WEBHOOK_ENDPOINTS_LIST = schema_from("webhook_endpoints_list")
+    WEBHOOK_ENDPOINTS_CREATE = schema_from("webhook_endpoints_create")
 
     NAMES = {
       ACCOUNT_GET => "ACCOUNT_GET", KIT_ERRORS => "KIT_ERRORS", SUBSCRIBERS_LIST => "SUBSCRIBERS_LIST",
       SUBSCRIBERS_LIST_TOTAL => "SUBSCRIBERS_LIST_TOTAL", SUBSCRIBERS_CREATE => "SUBSCRIBERS_CREATE",
       TAGS_LIST => "TAGS_LIST", TAGS_CREATE => "TAGS_CREATE", TAGS_TAG_SUBSCRIBER => "TAGS_TAG_SUBSCRIBER", WEBHOOK_ENDPOINTS_LIST => "WEBHOOK_ENDPOINTS_LIST",
+      WEBHOOK_ENDPOINTS_CREATE => "WEBHOOK_ENDPOINTS_CREATE",
       OAUTH_TOKEN => "OAUTH_TOKEN", OAUTH_REFRESH => "OAUTH_REFRESH", OAUTH_ERROR => "OAUTH_ERROR"
     }.freeze
 ```
 
-Loads one schema file by name. Slice 3 adds two lines to the list: `TAGS_CREATE` (the answer to creating a tag) and `TAGS_TAG_SUBSCRIBER` (the answer to tagging a subscriber), each read from the file of the same name in `config/contracts/`, and two matching entries in `NAMES`. `NAMES` maps a schema object back to its label, which is how a `ShapeDrift` error says which shape drifted without printing any body.
+Loads one schema file by name. Slice 3 adds two lines to the list: `TAGS_CREATE` (the answer to creating a tag) and `TAGS_TAG_SUBSCRIBER` (the answer to tagging a subscriber), each read from the file of the same name in `config/contracts/`, and two matching entries in `NAMES`. `NAMES` maps a schema object back to its label, which is how a `ShapeDrift` error says which shape drifted without printing any body. D-19 adds `WEBHOOK_ENDPOINTS_CREATE`, loaded from `webhook_endpoints_create.schema.json`. That file already existed in `config/contracts/` (copied from CON-001 section 2) and requires `id`, `url`, `events`, `status` and `secret`. The locked file was not touched; only the constant and its `NAMES` entry are new.
 
 ```ruby
     # Returns the body when it matches; raises Kit::ShapeDrift (with the JSON paths that failed) when not.
@@ -679,7 +694,7 @@ end
 The `end`s close the class and the module.
 
 ### src/app/lib/kit/error_mapping.rb
-<!-- sha: 89f575845b0b -->
+<!-- sha: 1bbfa7d883da -->
 
 The rules for turning one Kit answer into a result or a typed error (CON-001 section 2.1). `Kit::Client` and `Kit::OAuth` both include it, so the two can never read the same status differently. The including class says whether it talks to the token URL by overriding `token_endpoint?`. See [errors](../03-kit.md).
 
@@ -720,11 +735,12 @@ Everything below is private to the including class.
 
 ```ruby
     # One request, parsed through its schema, with Faraday failures turned into Kit::Unavailable.
-    def call(shape)
+    # secret: true is for an answer that carries a secret even off the token URL (a new webhook endpoint).
+    def call(shape, secret: false)
       response = yield
       @last_status = response.status
       raise_for_status!(response)
-      ResponseShapes.check!(shape, parse(response, shape), status: response.status, secret: token_endpoint?)
+      ResponseShapes.check!(shape, parse(response, shape), status: response.status, secret: secret || token_endpoint?)
     rescue Faraday::TimeoutError, Faraday::ConnectionFailed => e
       @last_status = nil
       raise Unavailable.new("Kit did not answer: #{e.class.name.demodulize}", kind: timeout?(e) ? :timeout : :no_answer)
@@ -734,7 +750,7 @@ Everything below is private to the including class.
     end
 ```
 
-`call` runs the block (one request), records the status, raises for a bad status, parses the body and checks it against the schema. Faraday timeouts and connection failures become `Kit::Unavailable` with `kind` `:timeout` or `:no_answer`; any other Faraday error becomes a plain `Unavailable`.
+`call` runs the block (one request), records the status, raises for a bad status, parses the body and checks it against the schema. D-19 gave it an optional `secret:` keyword. The schema check hides values when the caller says the answer holds a secret or when this is the token URL; `secret || token_endpoint?` uses Ruby's `||`, which gives the left side when it is truthy and the right side otherwise. Faraday timeouts and connection failures become `Kit::Unavailable` with `kind` `:timeout` or `:no_answer`; any other Faraday error becomes a plain `Unavailable`.
 
 ```ruby
     def token_endpoint? = false

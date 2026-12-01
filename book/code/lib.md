@@ -3,7 +3,7 @@
 Our rake tasks.
 
 ### src/lib/tasks/kit.rake
-<!-- sha: 40fc848064de -->
+<!-- sha: 0f6fd2757496 -->
 
 Our rake task, run as `bin/rails kit:ping`. It makes one real call to Kit and prints the result. It exists so we can see, at any time, that the client works against the real API, and to prove Slice 0's "one real external call". See [rake tasks](../02-rails.md#rake-tasks).
 
@@ -132,6 +132,111 @@ end
 ```
 
 If Kit fails, the probe prints only the error class (never Kit's wording, which could hold a name) and exits with 1. `rescue A, B => e` catches either class. The `end`s close the `begin`, the task and the namespace.
+
+The last block in the file, `kit:register_webhook`, is new for decision D-19. Production has a problem: the webhook endpoint (6030) was created with the API key, and Kit lists an endpoint only for the credential that made it, so the OAuth connection sees none and the daily `webhook_round_trip` check fails with `endpoint_missing`. This task creates a new endpoint through the OAuth connection. Only the owner runs it, so it refuses by default.
+
+```ruby
+namespace :kit do
+  desc "Owner only (REGISTER_WEBHOOK_OK=1): register the Kit webhook endpoint through the OAuth connection (D-19). Idempotent. Prints the id, url, event, status and, once, the secret"
+  task register_webhook: :environment do
+```
+
+Another `namespace :kit` block (Rake lets a namespace be reopened). The `desc` text shows in `rake -T`. `task register_webhook: :environment` loads Rails first, so the models and `Kit::Client` exist.
+
+```ruby
+    unless ENV["REGISTER_WEBHOOK_OK"] == "1"
+      puts "kit:register_webhook needs the owner's go: it creates a webhook endpoint in the real Kit. Run it with REGISTER_WEBHOOK_OK=1 (nothing was sent)"
+      exit 1
+    end
+```
+
+The refusal. `ENV["REGISTER_WEBHOOK_OK"] == "1"` is true only for the exact text `1`, so `yes` or `true` is not enough. Nothing has been sent to Kit at this point, and the message says so. `exit 1` stops the task with a failure code, and `unless` runs its body when the condition is false. The `rd` wrapper script forwards this variable into Docker the same way it forwards `LIVE_MILESTONE_OK`.
+
+```ruby
+    base = ENV["PUBLIC_BASE_URL"].to_s.strip.chomp("/")
+    unless base.start_with?("https://")
+      puts "kit:register_webhook needs PUBLIC_BASE_URL set to the public https address, for example https://rails.pprasai.io (nothing was sent)"
+      exit 1
+    end
+```
+
+The address Kit will call. `PUBLIC_BASE_URL` is the variable the `signature_replay` check reads too. `.to_s.strip.chomp("/")` turns a missing value into an empty string, removes spaces and removes one trailing slash, so a base of `https://rails.pprasai.io/` does not give a double slash. If the result does not start with `https://` the task stops: a wrong target would be a mistake in a real account.
+
+```ruby
+    target_url = "#{base}/webhooks/kit"
+    event_name = "subscriber.created"
+    print_endpoint = lambda do |endpoint|
+      puts "endpoint_id=#{endpoint['id']}"
+      puts "target_url=#{endpoint['url']}"
+      puts "event=#{event_name}"
+      puts "status=#{endpoint['status']}"
+    end
+```
+
+`target_url` joins the base with `/webhooks/kit`, the route in `config/routes.rb` (`post "webhooks/kit"`). The event is `subscriber.created`, the only type our endpoint needs: CON-002 section 2.2 says `subscriber.tag_added` is recorded when it arrives but is not subscribed. `print_endpoint` is a lambda, a small function kept in a variable, so the two branches below print the same four lines: id, url, event and status, and nothing else Kit returns.
+
+```ruby
+    begin
+      client = Canary::KitAccess.client
+      listed = client.webhook_endpoints
+      existing = listed["webhook_endpoints"].find { |e| e["url"] == target_url && Array(e["events"]).include?(event_name) }
+```
+
+`begin` opens the block whose errors the `rescue` lines at the bottom catch. `Canary::KitAccess.client` gives a client with a fresh OAuth token. The task lists the endpoints before anything else, and that is the idempotency step. `find` returns the first listed endpoint whose `url` equals ours and whose `events` list includes our event, or `nil`. `Array(e["events"])` turns a missing value into an empty array instead of an error.
+
+```ruby
+      if existing
+        print_endpoint.call(existing)
+        puts "already registered through this connection: nothing was created. Kit shows the secret only when it creates an endpoint, so none is printed"
+```
+
+If a match exists the task prints it and creates nothing, so running it twice is safe. The last line says why there is no secret: Kit shows it only when it creates an endpoint, so the owner must use the one printed the first time.
+
+```ruby
+      elsif listed.dig("pagination", "has_next_page")
+        puts "kit:register_webhook: the endpoint list has more than one page, so a match could be hidden. Nothing was created"
+        exit 1
+```
+
+`elsif` is the second case: no match, but the list has a next page, so a match could sit on a page we did not read. Creating then could make a duplicate, so the task stops. `dig("pagination", "has_next_page")` walks into the nested hash and gives `nil` instead of raising when a key is missing.
+
+```ruby
+      else
+        endpoint = client.create_webhook_endpoint(target_url: target_url, event_name: event_name)["webhook_endpoint"]
+        print_endpoint.call(endpoint)
+        puts "SECRET (copy into the VPS .env as KIT_WEBHOOK_SECRET, shown once): #{endpoint['secret']}"
+        puts "Also set KIT_WEBHOOK_ENDPOINT_ID=#{endpoint['id']} in the VPS .env"
+      end
+```
+
+The create case. `create_webhook_endpoint` returns the validated body and `["webhook_endpoint"]` takes the object out of it. The task prints the four lines, then the secret on one line that starts with `SECRET` and says to copy it into the VPS `.env` as `KIT_WEBHOOK_SECRET`, then a reminder to set `KIT_WEBHOOK_ENDPOINT_ID`. This is the only place the secret is printed. It goes in no log, and the client's timing line holds the method, path, status and time only.
+
+```ruby
+    rescue Kit::NotConnected, Kit::ConnectionLost
+      puts "kit:register_webhook: not connected to Kit, open /auth/kit first"
+      exit 1
+```
+
+No connection stored, or a lost one (the refresh token was refused): the task tells the owner to open `/auth/kit` and exits with 1. `rescue A, B` catches either class. The lines have no `=> e` because the text of the error is not needed.
+
+```ruby
+    rescue Kit::ShapeDrift => e
+      puts "kit:register_webhook: #{e.class}: Kit's answer did not match the contract (#{e.paths.join(', ')}). The endpoint may exist now: run it again, it lists first and never creates twice"
+      exit 1
+```
+
+`Kit::ShapeDrift` means Kit's answer did not match the contract, which is what a create answer without a `secret` looks like. The endpoint may exist by then, so the message tells the owner to run the task again: it lists first, finds the endpoint and does not create a second. Only the JSON paths are printed (`e.paths.join(', ')`), never a value.
+
+```ruby
+    rescue Kit::Error => e
+      puts "kit:register_webhook: #{e.class}#{" (HTTP #{e.status})" if e.status}"
+      exit 1
+    end
+  end
+end
+```
+
+Any other Kit failure (401, 422, 429, 5xx, no answer) prints the class name and the HTTP status when there is one, never Kit's wording, as `kit:milestone_probe` does. The order matters: Ruby tries the `rescue` clauses from the top, and `Kit::Error` is the parent of the two classes above, so it must come last. The `end`s close the `begin`, the task and the namespace.
 
 ### src/lib/tasks/canary.rake
 <!-- sha: c094e0f8e224 -->

@@ -6,13 +6,20 @@
 # Kit sign counts from their closed_at (CON-003 section 2.4). This file is one of the three writers of Incident
 # (spec/architecture/boundaries_spec.rb).
 #
-# Only the first entry has frozen text (CON-003 section 5). The second one, the token lifetime that contradicts
-# the docs, waits for the owner's title, times, minutes and note (decision D-4). It is not invented here.
+# The first entry has the frozen text (CON-003 section 5). The second one, the token lifetime that contradicts the
+# docs, was approved by the owner (decision D-4). It opens at the capture time of fixtures/external/kit/oauth_token.json,
+# the first response that showed 172799 seconds, and closes with the first entry so the Kit sign still counts from
+# 2026-11-29T14:15:00Z. Its note only repeats DIS-001 and the fixtures.
 dis_001_entries = [
   {
     check_id: "token_health", title: "Kit accepted the same refresh token twice",
     opened_at: Time.utc(2026, 11, 29, 14, 0, 0), closed_at: Time.utc(2026, 11, 29, 14, 15, 0), human_minutes: 15,
     note: "Kit's docs say refresh tokens are single-use; a reused one returned 200."
+  },
+  {
+    check_id: "token_health", title: "Kit's token lifetime is not what its docs say",
+    opened_at: Time.utc(2026, 11, 29, 14, 6, 31), closed_at: Time.utc(2026, 11, 29, 14, 15, 0), human_minutes: 10,
+    note: "Kit's docs show 7200 and 172800 seconds for a token's life; the first token response said 172799."
   }
 ]
 

@@ -89,9 +89,9 @@ The two `end`s close the `change` method and the class.
 The table layout for Solid Queue's database: jobs, claimed executions, failed executions, processes and more. `db:prepare` loads it when the `queue` database is new, which is how our dev queue database gets its tables.
 
 ### src/db/seeds.rb
-<!-- sha: fb551a41b334 -->
+<!-- sha: 282871c4b20e -->
 
-The starting data. Rails made this file empty. Slice 4 fills it with the DIS-001 incidents, the Kit surprises found while building. `script/init.sh` runs it on every start, so it must be safe to run again. See [seeds](../02-rails.md).
+The starting data. Rails made this file empty. Slice 4 fills it with the two DIS-001 incidents, the Kit surprises found while building. `script/init.sh` runs it on every start, so it must be safe to run again. See [seeds](../02-rails.md).
 
 ```ruby
 # Records the app needs in every environment. Idempotent: script/init.sh runs it on every start, and the key of
@@ -112,11 +112,13 @@ A comment: the incidents are closed with cause `kit`, so on launch the Kit sign 
 
 ```ruby
 #
-# Only the first entry has frozen text (CON-003 section 5). The second one, the token lifetime that contradicts
-# the docs, waits for the owner's title, times, minutes and note (decision D-4). It is not invented here.
+# The first entry has the frozen text (CON-003 section 5). The second one, the token lifetime that contradicts the
+# docs, was approved by the owner (decision D-4). It opens at the capture time of fixtures/external/kit/oauth_token.json,
+# the first response that showed 172799 seconds, and closes with the first entry so the Kit sign still counts from
+# 2026-11-29T14:15:00Z. Its note only repeats DIS-001 and the fixtures.
 ```
 
-A comment: only the first entry has frozen text (section 5). The second, the token lifetime that contradicts the docs, waits for the owner's title, times, minutes and note (decision D-4). It is not invented here.
+A comment: the first entry has the frozen text (section 5). The second, the token lifetime that contradicts the docs, was approved by the owner (decision D-4). It opens at 14:06:31, when the first token response (172799 seconds) was captured, and closes at 14:15:00 like the first, so the Kit sign still counts from that time. Its note uses only DIS-001 and the fixtures.
 
 ```ruby
 dis_001_entries = [
@@ -129,11 +131,16 @@ dis_001_entries = [
     check_id: "token_health", title: "Kit accepted the same refresh token twice",
     opened_at: Time.utc(2026, 11, 29, 14, 0, 0), closed_at: Time.utc(2026, 11, 29, 14, 15, 0), human_minutes: 15,
     note: "Kit's docs say refresh tokens are single-use; a reused one returned 200."
+  },
+  {
+    check_id: "token_health", title: "Kit's token lifetime is not what its docs say",
+    opened_at: Time.utc(2026, 11, 29, 14, 6, 31), closed_at: Time.utc(2026, 11, 29, 14, 15, 0), human_minutes: 10,
+    note: "Kit's docs show 7200 and 172800 seconds for a token's life; the first token response said 172799."
   }
 ]
 ```
 
-The one entry: the check `token_health`, the title, the opened and closed times (UTC, 15 minutes apart), 15 human minutes and the note. The list closes with `]`.
+The first entry: the check `token_health`, the title, the opened and closed times (UTC, 15 minutes apart), 15 human minutes and the note. The second entry: same check, the token lifetime title, opened 14:06:31, closed 14:15:00, 10 human minutes, and a note that states what the docs showed and what the first response said. The list closes with `]`.
 
 ```ruby
 dis_001_entries.each do |entry|

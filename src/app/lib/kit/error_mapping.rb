@@ -13,11 +13,12 @@ module Kit
     private
 
     # One request, parsed through its schema, with Faraday failures turned into Kit::Unavailable.
-    def call(shape)
+    # secret: true is for an answer that carries a secret even off the token URL (a new webhook endpoint).
+    def call(shape, secret: false)
       response = yield
       @last_status = response.status
       raise_for_status!(response)
-      ResponseShapes.check!(shape, parse(response, shape), status: response.status, secret: token_endpoint?)
+      ResponseShapes.check!(shape, parse(response, shape), status: response.status, secret: secret || token_endpoint?)
     rescue Faraday::TimeoutError, Faraday::ConnectionFailed => e
       @last_status = nil
       raise Unavailable.new("Kit did not answer: #{e.class.name.demodulize}", kind: timeout?(e) ? :timeout : :no_answer)

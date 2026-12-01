@@ -1672,7 +1672,7 @@ The job must have `enqueue_after_transaction_commit` set to `false`, like the ot
 The new `describe` block answers a review finding: three jobs of one burst must not each create the tag. The first example reads the job class. `concurrency_limit` is what `limits_concurrency to: 1` stored, and `concurrency_key` is the lambda, which is called with two different row ids and must answer the same text both times. The test queue adapter ignores these settings, so reading them is the only way to check them here. In the second example `rows` is three milestones (the one made at the top, plus 1000 and 1337; `<<` adds the third to the array). Kit's tag list is stubbed with two answers in a row: first no tags, then one tag called `milestone-reader`. The three jobs are run one after the other with `perform_now`. The first finds no tag and creates it. The other two list again, find it, and do not create. `have_been_requested.once` proves the create was sent one time, and `all(be_present)` that every row got its `tagged_at`.
 
 ### src/spec/lib/kit/client_spec.rb
-<!-- sha: c548d3467cde -->
+<!-- sha: f27cc0517117 -->
 
 The spec for `Kit::Client#account`. It covers every row of the CON-001 section 2.1 error table that the account call can meet (invariants I-03 and I-04). It uses WebMock to stub the network, with response bodies taken from the real captures. See [WebMock](../02-rails.md#rspec).
 
@@ -2057,6 +2057,81 @@ For each method, in turn: a 401 gives `Unauthorized` with Kit's text; a 422 give
 ```
 
 Swaps `Rails.cache` for a memory store and freezes time. After three `tags` calls to a stubbed URL the counter's total for the last hour must be 3.
+
+The `#create_webhook_endpoint (D-19)` group, placed just before the `Kit::NotConnected` group. Its comment says why it is careful: the answer holds a signing secret, so no error may repeat it. The group shares three `let`s: the Kit URL, our target URL, and `created`, the real captured create body with its redacted secret swapped for the fake text `whsec_SPEC_ONLY_secret` (`deep_dup` copies the nested hashes first so the shared fixture stays unchanged, and `tap` hands the copy to the block and returns it).
+
+```ruby
+  # D-19: create a webhook endpoint through the OAuth connection. The request body is the captured one (url, events);
+  # the 201 is inferred in the fixture (DIS-days-since-005). The body carries the signing secret, so no error may repeat it.
+  describe "#create_webhook_endpoint (D-19)" do
+    let(:endpoint_url) { "https://api.kit.com/v4/webhook_endpoints" }
+    let(:target) { "https://rails.pprasai.io/webhooks/kit" }
+    let(:created) { kit_body("webhook_endpoints_create").deep_dup.tap { |b| b["webhook_endpoint"]["secret"] = "whsec_SPEC_ONLY_secret" } }
+
+```
+
+The first example stubs `POST /v4/webhook_endpoints` and demands the exact body (`url` and a one-item `events` list, the captured request shape), the Bearer header and the JSON content type. It then checks the returned id 6030 and the secret. `have_been_requested.once` proves one call was made.
+
+```ruby
+    it "sends POST /v4/webhook_endpoints with the captured request shape and returns the validated body" do
+      stub = stub_request(:post, endpoint_url)
+        .with(body: { "url" => target, "events" => [ "subscriber.created" ] }.to_json, headers: { "Authorization" => "Bearer #{token}", "Content-Type" => "application/json" })
+        .to_return(status: 201, body: created.to_json)
+
+      body = client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created")
+
+      expect(stub).to have_been_requested.once
+      expect(body.dig("webhook_endpoint", "id")).to eq(6030)
+      expect(body.dig("webhook_endpoint", "secret")).to eq("whsec_SPEC_ONLY_secret")
+    end
+
+    it "raises Kit::Unprocessable with Kit's message on the captured 422" do
+      stub_request(:post, endpoint_url).to_return(status: 422, body: kit_body("webhook_endpoints_create.422").to_json)
+
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }
+        .to raise_error(Kit::Unprocessable, /events must include/)
+    end
+```
+
+Two error cells. The real captured 422 (`events must include at least one event type`) becomes `Kit::Unprocessable` carrying that text. A 401 becomes `Kit::Unauthorized` and a 503 becomes `Kit::Unavailable`. They prove the new method uses the shared `ErrorMapping`.
+
+```ruby
+
+    it "raises Kit::Unauthorized on 401 and Kit::Unavailable on 503" do
+      stub_request(:post, endpoint_url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::Unauthorized)
+      stub_request(:post, endpoint_url).to_return(status: 503, body: "")
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::Unavailable)
+    end
+
+    it "raises Kit::ShapeDrift naming the path, and the error text never holds the secret value" do
+      drifted = created.deep_dup.tap { |b| b["webhook_endpoint"]["id"] = "6030" }
+      stub_request(:post, endpoint_url).to_return(status: 201, body: drifted.to_json)
+
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::ShapeDrift) { |e|
+        expect(e.paths).to include("/webhook_endpoint/id")
+        expect(e.message).not_to include("whsec_SPEC_ONLY_secret")
+        expect(e.detail.to_s).not_to include("whsec_SPEC_ONLY_secret") if e.respond_to?(:detail)
+      }
+```
+
+The drift example turns the id into the text `"6030"`, and the schema wants an integer, so `Kit::ShapeDrift` is raised. The example checks that the failing path `/webhook_endpoint/id` is named and that neither the message nor the detail holds the secret. If someone removes `secret: true` from the client, the schema error would quote values and this example would fail.
+
+```ruby
+
+    it "does not write the secret to the call log" do
+      log = StringIO.new
+      logged = described_class.new(access_token: token, logger: Logger.new(log))
+      stub_request(:post, endpoint_url).to_return(status: 201, body: created.to_json)
+
+      logged.create_webhook_endpoint(target_url: target, event_name: "subscriber.created")
+
+      expect(log.string).to include("kit POST /v4/webhook_endpoints status=201")
+      expect(log.string).not_to include("whsec_SPEC_ONLY_secret")
+    end
+```
+
+The last example builds a client with its own `Logger` writing to a `StringIO`, makes the create call and reads the log back. It must show the timing line `kit POST /v4/webhook_endpoints status=201` and must not contain the secret.
 
 ```ruby
   describe "Kit::NotConnected" do
@@ -2540,7 +2615,7 @@ RSpec settings: where fixtures live, whether each example runs inside a database
 Review fix 6 change: a `config.before` hook runs `ActionController::Base.cache_store.clear` before every example, so the admin rate limit counts never leak from one example to the next.
 
 ### src/spec/requests/board_spec.rb
-<!-- sha: e138bec247e6 -->
+<!-- sha: b7925174f4af -->
 
 The specs for the public page: invariant I-08 and the HTML halves of AC-001, 002, 004, 007 and 040. They parse the page with Nokogiri and read it by class name, which the view sets for that purpose.
 
@@ -2667,9 +2742,9 @@ Six rows in manifest order with status words, the time as text and as a `datetim
 ```ruby
     it "shows the seed entry with Kit and found while building, and the month block" do
       page = board_page
-      incident = page.at_css("li.incident")
+      incident = page.css("li.incident").find { |item| text_of(item.at_css(".incident-title")) == "Kit accepted the same refresh token twice" }
 
-      expect(text_of(incident.at_css(".incident-title"))).to eq("Kit accepted the same refresh token twice")
+      expect(incident).not_to be_nil
       expect(text_of(incident.at_css(".incident-cause"))).to eq("Kit")
       expect(text_of(incident)).to include("found while building")
       expect(text_of(incident.at_css(".incident-fix"))).to eq("15 min")
@@ -2678,7 +2753,7 @@ Six rows in manifest order with status words, the time as text and as a `datetim
     end
 ```
 
-The seed entry: title, cause Kit, "found while building", 15 min to fix and 15 human minutes. The month block.
+The first seed entry: with two seeds the newest is listed first, so `find` picks the entry by its title, and `not_to be_nil` fails if it is missing. Then cause Kit, "found while building", 15 min to fix and 15 human minutes. The month block.
 
 ```ruby
     it "explains how it works: the counter rules, the burst sentence and where the JSON is" do
@@ -2750,12 +2825,12 @@ The footer: "independent, not made by Kit" (I-08).
       expect(rows.flat_map { |row| row.css("time").to_a }).to be_empty
       expect(rows.map { |row| text_of(row) }.join(" ")).not_to match(/\bpass\b/)
       expect(page.css("section.sign").size).to eq(2)
-      expect(text_of(page.at_css("li.incident .incident-title"))).to eq("Kit accepted the same refresh token twice")
+      expect(page.css("li.incident .incident-title").map { |title| text_of(title) }).to include("Kit accepted the same refresh token twice", "Kit's token lifetime is not what its docs say")
     end
   end
 ```
 
-AC-002. With the seeds and no run, all six rows say "not run yet", none has a time and none says pass, and the signs and the seed entry still show.
+AC-002. With the seeds and no run, all six rows say "not run yet", none has a time and none says pass, and the signs and both seed entries still show (`include` with two titles checks both).
 
 ```ruby
   describe "no incident at all (the empty state)" do
@@ -4084,6 +4159,246 @@ end
 ```
 
 If a Kit call fails (a 429 on the total), the task prints the class name `Kit::RateLimited` and exits 1, and shows no token.
+
+### src/spec/tasks/kit_register_webhook_spec.rb
+<!-- sha: e4196a659f9b -->
+
+Specs for the rake task `kit:register_webhook` (decision D-19), which the owner runs once against the real Kit. Here it is driven with WebMock and a fake token, so nothing real is touched. The examples cover the four promises of the task: it refuses without the owner's go, it creates nothing twice, it prints the secret exactly once, and it never logs the secret.
+
+```ruby
+require "rake"
+require "rails_helper"
+
+# D-19: kit:register_webhook creates the webhook endpoint through the OAuth connection, because the endpoint made with
+# the API key (6030) is invisible to the OAuth token. Only the owner runs it. These examples use WebMock and a fake
+# token, so nothing real is touched. It must refuse without REGISTER_WEBHOOK_OK=1, create nothing when an endpoint for
+# the same url and event already exists, and print the secret once (labelled) and never log it.
+```
+
+The two `require`s load Rake and Rails. The comment gives the aim. `RSpec.describe "kit:register_webhook"` names the group with a string because there is no class.
+
+```ruby
+RSpec.describe "kit:register_webhook" do
+  let(:list_url) { "https://api.kit.com/v4/webhook_endpoints" }
+  let(:target) { "https://rails.pprasai.io/webhooks/kit" }
+  let(:secret) { "whsec_SPEC_ONLY_secret" }
+  let(:env) { { "REGISTER_WEBHOOK_OK" => "1", "PUBLIC_BASE_URL" => "https://rails.pprasai.io" } }
+  let(:created) { kit_body("webhook_endpoints_create").deep_dup.tap { |b| b["webhook_endpoint"].merge!("id" => 7001, "secret" => secret) } }
+  let(:log) { StringIO.new }
+```
+
+Shared test data. `list_url` is the one Kit address both calls use (GET lists, POST creates). `target` is what the task must register. `secret` is a fake. `env` holds the two settings the task reads. `created` is the real captured create body with the id changed to 7001 and the fake secret put in (`merge!` changes the nested hash in place; the copy was made with `deep_dup` first). `log` is a `StringIO`, an in-memory file, that will collect every log line.
+
+```ruby
+  before(:all) { Rails.application.load_tasks unless Rake::Task.task_defined?("kit:register_webhook") }
+
+  before do
+    WebMock.disable_net_connect!
+    client = Kit::Client.new(access_token: "tok_SPEC_ONLY_fake", logger: Logger.new(log))
+    allow(Canary::KitAccess).to receive(:client).and_return(client)
+    allow(Rails.logger).to receive(:info).and_wrap_original { |m, *a, &b| log.puts(a.first || b&.call); m.call(*a, &b) }
+  end
+```
+
+`before(:all)` loads the rake tasks once. The `before` block turns real network off (`disable_net_connect!`), builds a real `Kit::Client` with a fake token and our `log` as its logger, and makes `Canary::KitAccess.client` return it, so no stored connection is needed. The last line wraps `Rails.logger.info` so that everything the app logs while the task runs is also copied into `log`. `and_wrap_original` runs the original method after our code, which keeps normal logging working.
+
+```ruby
+  def run_task(values = env)
+    task = Rake::Task["kit:register_webhook"]
+    task.reenable
+    output = StringIO.new
+    original = $stdout
+    $stdout = output
+    status = nil
+    begin
+      with_env(values) { task.invoke }
+    rescue SystemExit => e
+      status = e.status
+    ensure
+      $stdout = original
+    end
+    [ output.string, status ]
+  end
+```
+
+`run_task` runs the task and returns what it printed and its exit status. It swaps `$stdout` for a `StringIO` (and puts it back in `ensure`, which always runs), calls `with_env` to set the environment variables for the block, and catches `SystemExit`, the error that `exit 1` raises, so the example sees the code instead of ending. `task.reenable` lets the same task run again in the next example.
+
+```ruby
+  def stub_list(endpoints)
+    body = kit_body("webhook_endpoints_list").deep_dup.merge("webhook_endpoints" => endpoints)
+    stub_request(:get, list_url).to_return(status: 200, body: body.to_json)
+  end
+
+  def stub_create = stub_request(:post, list_url).to_return(status: 201, body: created.to_json)
+```
+
+Two stub helpers. `stub_list` takes the captured list body and swaps in the endpoints the example wants. `stub_create` answers the POST with 201 and the `created` body. The one-line `def ... = expression` form is Ruby's endless method.
+
+```ruby
+  it "refuses without REGISTER_WEBHOOK_OK=1, exits 1 and sends nothing to Kit" do
+    out, status = run_task(env.merge("REGISTER_WEBHOOK_OK" => nil))
+
+    expect(out).to include("REGISTER_WEBHOOK_OK=1")
+    expect(status).to eq(1)
+    expect(a_request(:any, /api\.kit\.com/)).not_to have_been_made
+  end
+
+  it "refuses for any other value than 1" do
+    _, status = run_task(env.merge("REGISTER_WEBHOOK_OK" => "yes"))
+
+    expect(status).to eq(1)
+    expect(a_request(:any, /api\.kit\.com/)).not_to have_been_made
+  end
+```
+
+The refusal examples. With no `REGISTER_WEBHOOK_OK`, or any value that is not exactly `1`, the task prints a message that names the variable, exits with 1 and makes no request to api.kit.com. `a_request(...)` with `not_to have_been_made` is WebMock's way to say nothing was sent.
+
+```ruby
+  it "refuses when PUBLIC_BASE_URL is missing or not https, and sends nothing" do
+    [ nil, "", "http://rails.pprasai.io" ].each do |bad|
+      out, status = run_task(env.merge("PUBLIC_BASE_URL" => bad))
+
+      expect(status).to eq(1), bad.inspect
+      expect(out).to include("PUBLIC_BASE_URL")
+    end
+    expect(a_request(:any, /api\.kit\.com/)).not_to have_been_made
+  end
+```
+
+A missing, empty or non-https `PUBLIC_BASE_URL` also stops the task before any request. The loop covers three bad values, and the failure message includes the value (`bad.inspect`) so a failing one can be found.
+
+```ruby
+  it "lists first, then creates one endpoint for subscriber.created at PUBLIC_BASE_URL/webhooks/kit" do
+    list = stub_list([])
+    create = stub_create.with(body: { "url" => target, "events" => [ "subscriber.created" ] }.to_json)
+
+    _, status = run_task
+
+    expect(status).to be_nil
+    expect(list).to have_been_requested.once
+    expect(create).to have_been_requested.once
+  end
+
+  it "uses the real route, and a trailing slash on PUBLIC_BASE_URL makes no double slash" do
+    expect(Rails.application.routes.recognize_path("/webhooks/kit", method: :post)).to include(controller: "webhooks", action: "create")
+    stub_list([])
+    create = stub_create.with(body: hash_including("url" => target))
+
+    run_task(env.merge("PUBLIC_BASE_URL" => "https://rails.pprasai.io/"))
+
+    expect(create).to have_been_requested.once
+  end
+```
+
+The happy path. The task must list once and then create once, and the create body must be exactly the captured shape with the target `https://rails.pprasai.io/webhooks/kit`. The second example also asks Rails to recognise `POST /webhooks/kit` (`recognize_path`), so if the route is renamed this example fails, and it proves a trailing slash on the base does not produce `//webhooks`.
+
+```ruby
+  it "prints the id, the target url, the event, the status and the labelled secret, and nothing else from Kit" do
+    stub_list([])
+    stub_create
+
+    out, = run_task
+
+    expect(out).to include("endpoint_id=7001", "target_url=#{target}", "event=subscriber.created", "status=active")
+    expect(out).to match(/^SECRET \(copy into the VPS \.env as KIT_WEBHOOK_SECRET, shown once\): #{secret}$/)
+    expect(out).not_to include("Webhook 1", "creator", "tok_SPEC_ONLY_fake")
+    expect(out.scan(secret).length).to eq(1)
+  end
+```
+
+The output rules. The four `key=value` lines are there, and the secret appears in one line that starts with `SECRET (copy into the VPS .env as KIT_WEBHOOK_SECRET, shown once): `. `out.scan(secret).length` is 1, so the secret is printed once. The task must not print Kit's other fields (the name `Webhook 1`, the source `creator`) or the token.
+
+```ruby
+  it "is idempotent: an endpoint with the same url and event is reported and nothing is created" do
+    existing = created["webhook_endpoint"].slice("id", "url", "events", "status").merge("id" => 6999, "url" => target)
+    stub_list([ existing ])
+    create = stub_create
+
+    out, status = run_task
+
+    expect(status).to be_nil
+    expect(create).not_to have_been_requested
+    expect(out).to include("endpoint_id=6999", "target_url=#{target}", "event=subscriber.created", "status=active")
+    expect(out).to include("already registered")
+    expect(out).not_to include("SECRET (")
+    expect(out).to include("Kit shows the secret only when it creates an endpoint")
+  end
+
+  it "creates when the existing endpoint has another url or another event" do
+    other_url = created["webhook_endpoint"].slice("id", "url", "events", "status").merge("url" => "https://example.test/hook")
+    other_event = other_url.merge("id" => 2, "url" => target, "events" => [ "subscriber.tag_added" ])
+    stub_list([ other_url, other_event ])
+    create = stub_create
+
+    run_task
+
+    expect(create).to have_been_requested.once
+  end
+```
+
+Idempotency. When the list already holds an endpoint with our url and event, here with id 6999, the task prints its four lines and the words `already registered`, makes no create request and prints no secret line. In the second example the existing endpoints have another url or another event, so they do not count and the task creates.
+
+```ruby
+  it "does not create when the list has another page, because the match could be on it" do
+    body = kit_body("webhook_endpoints_list").deep_dup.tap { |b| b["pagination"]["has_next_page"] = true }
+    stub_request(:get, list_url).to_return(status: 200, body: body.to_json)
+    create = stub_create
+
+    out, status = run_task
+
+    expect(status).to eq(1)
+    expect(create).not_to have_been_requested
+    expect(out).to include("more than one page")
+  end
+
+  it "never writes the secret or the token to the log" do
+    stub_list([])
+    stub_create
+
+    run_task
+
+    expect(log.string).not_to include(secret)
+    expect(log.string).not_to include("tok_SPEC_ONLY_fake")
+  end
+```
+
+Two safety examples. When the list has a next page the task refuses to create, because a match could be on the unread page. And after a normal run the collected log holds neither the secret nor the token.
+
+```ruby
+  it "prints only the error class and status for a Kit failure, and exits 1" do
+    stub_list([])
+    stub_request(:post, list_url).to_return(status: 422, body: { errors: [ "secret whsec_LEAK in message" ] }.to_json)
+
+    out, status = run_task
+
+    expect(status).to eq(1)
+    expect(out).to include("Kit::Unprocessable", "422")
+    expect(out).not_to include("whsec_LEAK")
+  end
+
+  it "treats a create answer without a secret as a shape drift: prints the class, tells the owner to run it again, exits 1" do
+    stub_list([])
+    drifted = created.deep_dup.tap { |b| b["webhook_endpoint"].delete("secret") }
+    stub_request(:post, list_url).to_return(status: 201, body: drifted.to_json)
+
+    out, status = run_task
+
+    expect(status).to eq(1)
+    expect(out).to include("Kit::ShapeDrift", "run it again")
+  end
+
+  it "reports a connection that is not set up, without a stack trace" do
+    allow(Canary::KitAccess).to receive(:client).and_raise(Kit::NotConnected)
+
+    out, status = run_task
+
+    expect(status).to eq(1)
+    expect(out).to include("not connected")
+  end
+```
+
+The three failure examples. A 422 whose message contains `whsec_LEAK` must print only the class `Kit::Unprocessable` and the status 422, so Kit's words never reach the screen. A create answer without a `secret` is a `Kit::ShapeDrift`: the task prints the class and tells the owner to run it again, and exits with 1. A missing connection (`Kit::NotConnected`) prints `not connected` and exits with 1, with no stack trace.
+
 
 ### src/spec/tasks/kit_ping_spec.rb
 <!-- sha: b7e326d40c1e -->
@@ -6839,9 +7154,9 @@ The second example is the wording of everything else.
 Incident titles and notes are public text on the board, so the exact words are written down here and a change to them must be a change to this example. `cases["token_health (lost)"].last` takes the evidence half of a `[status, evidence]` pair. The `run` helper builds a `CheckRun` in memory. The example checks each of the three `token_health` titles and the sentences that go with them, and the two `milestone_correctness` titles. The overdue case holds the rows in the order 1000 then 100, but the title names the smallest threshold, 100, and the note lists both in ascending order, joined by `to_sentence` (hence the "and" between the two clauses). The missing case names two thresholds with "milestones 1000 and 1337 were", the plural wording.
 
 ### src/spec/db/seeds_spec.rb
-<!-- sha: 12a4af4cc8f4 -->
+<!-- sha: f887fe3a62fe -->
 
-Tests for `db/seeds.rb` (CON-days-since-003 I-09): the DIS-001 entry is created once and is valid against the public schema; running the seeds again changes nothing. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
+Tests for `db/seeds.rb` (CON-days-since-003 I-09): the two DIS-001 entries are created once and is valid against the public schema; running the seeds again changes nothing. In RSpec, `describe` groups examples, `it "..."` is one example, `expect(x).to eq(y)` is one check, and `let` defines a value built on first use. See [testing with RSpec](../02-rails.md).
 
 ```ruby
 require "rails_helper"
@@ -6912,6 +7227,23 @@ A comment and the describe: the seeds create the DIS-001 incidents once.
 Example 1. After one run the seeded entry exists, with the exact values the contract gives (closed, cause `kit`, found while building, 15 minutes), and it validates against `INCIDENT`.
 
 ```ruby
+  it "creates the token lifetime entry, opened at the first token response, and it validates against INCIDENT" do
+    run_seeds
+
+    incident = Incident.find_by!(found_while_building: true, title: "Kit's token lifetime is not what its docs say")
+    expect(to_public_hash(incident).except("id")).to eq(
+      "check_id" => "token_health", "title" => "Kit's token lifetime is not what its docs say", "state" => "closed", "cause" => "kit",
+      "opened_at" => "2026-11-29T14:06:31Z", "closed_at" => "2026-11-29T14:15:00Z", "ttf_minutes" => 8, "human_minutes" => 10,
+      "found_while_building" => true, "note" => "Kit's docs show 7200 and 172800 seconds for a token's life; the first token response said 172799.", "github_issue_url" => nil
+    )
+    expect(schema.validate(to_public_hash(incident)).to_a).to eq([])
+  end
+
+```
+
+Example 2 (added for D-4). The second entry: opened at 14:06:31, the capture time of the first token response, closed at 14:15:00, 8 whole minutes to fix (`ttf_minutes` rounds down from 8 min 29 s), 10 human minutes. The note repeats only the docs and the fixture. It validates against `INCIDENT`.
+
+```ruby
   it "leaves one row of each entry after running twice" do
     2.times { run_seeds }
 
@@ -6919,7 +7251,7 @@ Example 1. After one run the seeded entry exists, with the exact values the cont
   end
 ```
 
-Example 2. Running the seeds twice still leaves one row per entry.
+Example 3. Running the seeds twice still leaves one row per entry.
 
 ```ruby
   it "leaves an unrelated incident alone" do
@@ -6932,7 +7264,7 @@ Example 2. Running the seeds twice still leaves one row per entry.
   end
 ```
 
-Example 3. An unrelated incident is not changed.
+Example 4. An unrelated incident is not changed.
 
 ```ruby
   it "does not touch a seeded incident the owner has classified since" do
@@ -6946,19 +7278,17 @@ Example 3. An unrelated incident is not changed.
   end
 ```
 
-Example 4. If the owner classified the seeded incident since (here, set 40 minutes), a new run of the seeds does not undo it.
+Example 5. If the owner classified the seeded incident since (here, set 40 minutes), a new run of the seeds does not undo it.
 
 ```ruby
   it "creates exactly two incidents (I-09)" do
-    skip "owner: second DIS-001 seed entry (D-4)"
-
     run_seeds
 
     expect(Incident.where(found_while_building: true).count).to eq(2)
   end
 ```
 
-Example 5. The second DIS-001 entry waits for an owner answer (decision D-4). `skip` marks the example as pending with that reason. It is not hidden: RSpec reports it as pending.
+Example 6. With both entries seeded there are exactly two incidents found while building (I-09). It was skipped until the owner answered D-4; the `skip` line is gone.
 
 ```ruby
 end

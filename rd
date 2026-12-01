@@ -10,5 +10,5 @@ MSYS_NO_PATHCONV=1 exec docker run --rm $TTY \
   -v "$(pwd -W 2>/dev/null || pwd)/fixtures:/fixtures:ro" \
   -v ds-bundle:/usr/local/bundle \
   -v "$HOME/.certs/norton-root.pem:/usr/local/share/ca-certificates/norton.crt:ro" \
-  -e TEST_DATABASE=/tmp/test.sqlite3 --env-file .env -e LIVE_MILESTONE_OK $PUB -w /app ruby:3.4 \
+  -e TEST_DATABASE=/tmp/test.sqlite3 --env-file .env -e LIVE_MILESTONE_OK -e REGISTER_WEBHOOK_OK $PUB -w /app ruby:3.4 \
   bash -c 'update-ca-certificates >/dev/null 2>&1; export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt; exec "$@"' _ "$@"

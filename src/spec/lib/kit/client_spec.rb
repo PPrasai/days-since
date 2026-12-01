@@ -309,6 +309,62 @@ RSpec.describe Kit::Client do
     end
   end
 
+  # D-19: create a webhook endpoint through the OAuth connection. The request body is the captured one (url, events);
+  # the 201 is inferred in the fixture (DIS-days-since-005). The body carries the signing secret, so no error may repeat it.
+  describe "#create_webhook_endpoint (D-19)" do
+    let(:endpoint_url) { "https://api.kit.com/v4/webhook_endpoints" }
+    let(:target) { "https://rails.pprasai.io/webhooks/kit" }
+    let(:created) { kit_body("webhook_endpoints_create").deep_dup.tap { |b| b["webhook_endpoint"]["secret"] = "whsec_SPEC_ONLY_secret" } }
+
+    it "sends POST /v4/webhook_endpoints with the captured request shape and returns the validated body" do
+      stub = stub_request(:post, endpoint_url)
+        .with(body: { "url" => target, "events" => [ "subscriber.created" ] }.to_json, headers: { "Authorization" => "Bearer #{token}", "Content-Type" => "application/json" })
+        .to_return(status: 201, body: created.to_json)
+
+      body = client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created")
+
+      expect(stub).to have_been_requested.once
+      expect(body.dig("webhook_endpoint", "id")).to eq(6030)
+      expect(body.dig("webhook_endpoint", "secret")).to eq("whsec_SPEC_ONLY_secret")
+    end
+
+    it "raises Kit::Unprocessable with Kit's message on the captured 422" do
+      stub_request(:post, endpoint_url).to_return(status: 422, body: kit_body("webhook_endpoints_create.422").to_json)
+
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }
+        .to raise_error(Kit::Unprocessable, /events must include/)
+    end
+
+    it "raises Kit::Unauthorized on 401 and Kit::Unavailable on 503" do
+      stub_request(:post, endpoint_url).to_return(status: 401, body: kit_body("account_get.401").to_json)
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::Unauthorized)
+      stub_request(:post, endpoint_url).to_return(status: 503, body: "")
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::Unavailable)
+    end
+
+    it "raises Kit::ShapeDrift naming the path, and the error text never holds the secret value" do
+      drifted = created.deep_dup.tap { |b| b["webhook_endpoint"]["id"] = "6030" }
+      stub_request(:post, endpoint_url).to_return(status: 201, body: drifted.to_json)
+
+      expect { client.create_webhook_endpoint(target_url: target, event_name: "subscriber.created") }.to raise_error(Kit::ShapeDrift) { |e|
+        expect(e.paths).to include("/webhook_endpoint/id")
+        expect(e.message).not_to include("whsec_SPEC_ONLY_secret")
+        expect(e.detail.to_s).not_to include("whsec_SPEC_ONLY_secret") if e.respond_to?(:detail)
+      }
+    end
+
+    it "does not write the secret to the call log" do
+      log = StringIO.new
+      logged = described_class.new(access_token: token, logger: Logger.new(log))
+      stub_request(:post, endpoint_url).to_return(status: 201, body: created.to_json)
+
+      logged.create_webhook_endpoint(target_url: target, event_name: "subscriber.created")
+
+      expect(log.string).to include("kit POST /v4/webhook_endpoints status=201")
+      expect(log.string).not_to include("whsec_SPEC_ONLY_secret")
+    end
+  end
+
   describe "Kit::NotConnected" do
     it "is a Kit::Error, so a check can rescue every Kit failure in one line" do
       expect(Kit::NotConnected.ancestors).to include(Kit::Error)

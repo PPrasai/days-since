@@ -37,6 +37,18 @@ RSpec.describe "db/seeds.rb" do
     expect(schema.validate(to_public_hash(incident)).to_a).to eq([])
   end
 
+  it "creates the token lifetime entry, opened at the first token response, and it validates against INCIDENT" do
+    run_seeds
+
+    incident = Incident.find_by!(found_while_building: true, title: "Kit's token lifetime is not what its docs say")
+    expect(to_public_hash(incident).except("id")).to eq(
+      "check_id" => "token_health", "title" => "Kit's token lifetime is not what its docs say", "state" => "closed", "cause" => "kit",
+      "opened_at" => "2026-11-29T14:06:31Z", "closed_at" => "2026-11-29T14:15:00Z", "ttf_minutes" => 8, "human_minutes" => 10,
+      "found_while_building" => true, "note" => "Kit's docs show 7200 and 172800 seconds for a token's life; the first token response said 172799.", "github_issue_url" => nil
+    )
+    expect(schema.validate(to_public_hash(incident)).to_a).to eq([])
+  end
+
   it "leaves one row of each entry after running twice" do
     2.times { run_seeds }
 
@@ -63,8 +75,6 @@ RSpec.describe "db/seeds.rb" do
   end
 
   it "creates exactly two incidents (I-09)" do
-    skip "owner: second DIS-001 seed entry (D-4)"
-
     run_seeds
 
     expect(Incident.where(found_while_building: true).count).to eq(2)

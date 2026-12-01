@@ -71,6 +71,13 @@ module Kit
       post("/v4/tags/#{path_id(tag_id)}/subscribers/#{path_id(subscriber_id)}", {}, ResponseShapes::TAGS_TAG_SUBSCRIBER)
     end
 
+    # POST /v4/webhook_endpoints (endpoint id kit.webhook_endpoints.create). Kit answers 201 with the new endpoint and its
+    # signing secret, shown only now. The wire body is the captured one: url and a one-item events list. The answer
+    # holds the secret, so a shape drift here names paths only (secret: true) and the secret never reaches an error.
+    def create_webhook_endpoint(target_url:, event_name:)
+      post("/v4/webhook_endpoints", { url: target_url, events: [ event_name ] }, ResponseShapes::WEBHOOK_ENDPOINTS_CREATE, secret: true)
+    end
+
     private
 
     # Integer(text, 10) accepts digits only (no 0x, no spaces inside). It raises ArgumentError for anything else, and
@@ -83,8 +90,8 @@ module Kit
       call(shape) { connection.get(path, params) }
     end
 
-    def post(path, body, shape)
-      call(shape) { connection.post(path, body) }
+    def post(path, body, shape, secret: false)
+      call(shape, secret: secret) { connection.post(path, body) }
     end
   end
 end

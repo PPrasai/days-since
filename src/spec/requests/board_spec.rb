@@ -95,9 +95,9 @@ RSpec.describe "The public board", type: :request do
 
     it "shows the seed entry with Kit and found while building, and the month block" do
       page = board_page
-      incident = page.at_css("li.incident")
+      incident = page.css("li.incident").find { |item| text_of(item.at_css(".incident-title")) == "Kit accepted the same refresh token twice" }
 
-      expect(text_of(incident.at_css(".incident-title"))).to eq("Kit accepted the same refresh token twice")
+      expect(incident).not_to be_nil
       expect(text_of(incident.at_css(".incident-cause"))).to eq("Kit")
       expect(text_of(incident)).to include("found while building")
       expect(text_of(incident.at_css(".incident-fix"))).to eq("15 min")
@@ -158,7 +158,7 @@ RSpec.describe "The public board", type: :request do
       expect(rows.flat_map { |row| row.css("time").to_a }).to be_empty
       expect(rows.map { |row| text_of(row) }.join(" ")).not_to match(/\bpass\b/)
       expect(page.css("section.sign").size).to eq(2)
-      expect(text_of(page.at_css("li.incident .incident-title"))).to eq("Kit accepted the same refresh token twice")
+      expect(page.css("li.incident .incident-title").map { |title| text_of(title) }).to include("Kit accepted the same refresh token twice", "Kit's token lifetime is not what its docs say")
     end
   end
 
