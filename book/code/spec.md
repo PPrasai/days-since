@@ -4161,7 +4161,7 @@ end
 If a Kit call fails (a 429 on the total), the task prints the class name `Kit::RateLimited` and exits 1, and shows no token.
 
 ### src/spec/tasks/kit_register_webhook_spec.rb
-<!-- sha: e4196a659f9b -->
+<!-- sha: ea1a9ae552e1 -->
 
 Specs for the rake task `kit:register_webhook` (decision D-19), which the owner runs once against the real Kit. Here it is driven with WebMock and a fake token, so nothing real is touched. The examples cover the four promises of the task: it refuses without the owner's go, it creates nothing twice, it prints the secret exactly once, and it never logs the secret.
 
